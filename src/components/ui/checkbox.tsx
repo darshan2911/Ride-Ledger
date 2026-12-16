@@ -47,10 +47,10 @@ export function Root({
   return (
     <Pressable
       onPress={handleChange}
-      className={`flex-row items-center ${className} ${
+      className={`min-h-12 flex-row items-center ${className} ${
         disabled ? 'opacity-50' : ''
       }`}
-      accessibilityState={{ checked }}
+      accessibilityState={{ checked, disabled: Boolean(disabled) }}
       disabled={disabled}
       {...props}
     >
@@ -67,7 +67,7 @@ type LabelProps = {
 
 function Label({ text, testID, className = '' }: LabelProps) {
   return (
-    <Text testID={testID} className={`${className} pl-2`}>
+    <Text testID={testID} className={`shrink pl-2 ${className}`}>
       {text}
     </Text>
   );

@@ -7,8 +7,8 @@ import { tv } from 'tailwind-variants';
 
 const button = tv({
   slots: {
-    container: 'my-2 flex flex-row items-center justify-center rounded-md px-4',
-    label: 'font-inter text-base font-semibold',
+    container: 'my-2 flex-row items-center justify-center rounded-xl px-4 py-2 active:opacity-80',
+    label: 'font-inter shrink text-center text-base font-semibold',
     indicator: 'h-6 text-white',
   },
 
@@ -21,7 +21,7 @@ const button = tv({
       },
       secondary: {
         container: 'bg-primary-600',
-        label: 'text-secondary-600',
+        label: 'text-white',
         indicator: 'text-white',
       },
       outline: {
@@ -41,25 +41,25 @@ const button = tv({
       },
       link: {
         container: 'bg-transparent',
-        label: 'text-black',
-        indicator: 'text-black',
+        label: 'text-primary-600 dark:text-primary-300',
+        indicator: 'text-primary-600 dark:text-primary-300',
       },
     },
     size: {
       default: {
-        container: 'h-10 px-4',
+        container: 'min-h-12 px-4',
         label: 'text-base',
       },
       lg: {
-        container: 'h-12 px-8',
+        container: 'min-h-14 px-6',
         label: 'text-xl',
       },
       sm: {
-        container: 'h-8 px-3',
+        container: 'min-h-12 px-3',
         label: 'text-sm',
         indicator: 'h-2',
       },
-      icon: { container: 'size-9' },
+      icon: { container: 'size-12' },
     },
     disabled: {
       true: {
@@ -104,6 +104,9 @@ export function Button({ ref, label: text, loading = false, variant = 'default',
       disabled={disabled || loading}
       className={styles.container({ className })}
       {...props}
+      accessibilityRole={props.accessibilityRole ?? 'button'}
+      accessibilityLabel={props.accessibilityLabel ?? text}
+      accessibilityState={{ ...props.accessibilityState, disabled: disabled || loading, busy: loading }}
       ref={ref}
       testID={testID}
     >

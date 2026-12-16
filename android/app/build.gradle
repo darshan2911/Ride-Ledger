@@ -81,7 +81,29 @@ def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBu
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+def appEnvironment = providers.environmentVariable('EXPO_PUBLIC_APP_ENV').orElse('development').get()
+def applicationIds = [
+    development: 'com.rideledger.development',
+    preview: 'com.rideledger.preview',
+    production: 'com.rideledger',
+]
+if (!applicationIds.containsKey(appEnvironment)) {
+    throw new GradleException('EXPO_PUBLIC_APP_ENV must be development, preview, or production.')
+}
+def rideledgerScheme = appEnvironment == 'preview' ? 'rideledger.preview' : 'rideledger'
+
 android {
+    def releaseSigningEnv = [
+        'RIDELEDGER_KEYSTORE',
+        'RIDELEDGER_KEYSTORE_PASSWORD',
+        'RIDELEDGER_KEY_ALIAS',
+        'RIDELEDGER_KEY_PASSWORD',
+    ].collect { providers.environmentVariable(it).orNull }
+    def hasReleaseSigning = releaseSigningEnv.every { it }
+    if (!hasReleaseSigning && releaseSigningEnv.any { it }) {
+        throw new GradleException('Set all four RIDELEDGER signing environment variables.')
+    }
+
     ndkVersion rootProject.ext.ndkVersion
 
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -89,15 +111,25 @@ android {
 
     namespace 'com.rideledger.development'
     defaultConfig {
-        applicationId 'com.rideledger.development'
+        applicationId applicationIds[appEnvironment]
+        manifestPlaceholders = [rideledgerScheme: rideledgerScheme]
+        buildConfigField 'String', 'RIDELEDGER_SCHEME', "\"${rideledgerScheme}\""
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "0.0.1"
+        versionCode 4
+        versionName "0.0.4"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
     signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(releaseSigningEnv[0])
+                storePassword releaseSigningEnv[1]
+                keyAlias releaseSigningEnv[2]
+                keyPassword releaseSigningEnv[3]
+            }
+        }
         debug {
             storeFile file('debug.keystore')
             storePassword 'android'
@@ -110,9 +142,8 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Keep sideloaded upgrades compatible with existing local APKs by default.
+            signingConfig = hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
             def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
             shrinkResources enableShrinkResources.toBoolean()
             minifyEnabled enableMinifyInReleaseBuilds
@@ -132,7 +163,7 @@ android {
     }
     lint {
         checkReleaseBuilds false
-        abortOnError false
+        abortOnError true
     }
 }
 

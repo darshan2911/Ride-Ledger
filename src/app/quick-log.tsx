@@ -1,152 +1,120 @@
 import type { CommuteType, TripType } from '@/db';
+import { useNavigation, usePreventRemove } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   Bike,
-  Calendar as CalendarIcon,
   Car,
   Check,
   Home,
   Moon,
   Sun,
-  User,
   X,
 } from 'lucide-react-native';
 import * as React from 'react';
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { showMessage } from 'react-native-flash-message';
+import { ChoiceChip } from '@/components/ui/choice-chip';
 
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { FocusAwareStatusBar } from '@/components/ui/focus-aware-status-bar';
+import { IconAction, Screen, ScreenFooter, ScreenHeader, ScreenScroll } from '@/components/ui/screen';
+import { SelectableCard } from '@/components/ui/selectable-card';
 import { Text } from '@/components/ui/text';
 import { CommutesRepo } from '@/db';
-import { formatDateWithDay, formatPaise, getTodayDateString, getYesterdayDateString, rupeesToPaise } from '@/lib/currency';
+import { formatDateWithDay, formatPaise, getTodayDateString, getYesterdayDateString, isLedgerDate, parseRupeesToPaise } from '@/lib/currency';
 import { useOwners, useSettings } from '@/lib/hooks/use-rideledger';
-import { OverlayManager } from '@/lib/overlay';
 import { useRideLedgerStore } from '@/lib/rideledger-store';
 
 export default function QuickLogScreen() {
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ date?: string }>();
-  const initialDate = params.date || getTodayDateString();
+  const { date: requestedDate } = useLocalSearchParams<{ date?: string }>();
+  const initialDate = requestedDate && isLedgerDate(requestedDate) ? requestedDate : getTodayDateString();
+  return <QuickLogDatePicker key={initialDate} initialDate={initialDate} />;
+}
 
-  const { owners } = useOwners(false);
+function QuickLogDatePicker({ initialDate }: { initialDate: string }) {
+  const [date, setDate] = useState(initialDate);
+  return <QuickLogForm key={date} date={date} setDate={setDate} />;
+}
+
+function QuickLogForm({ date, setDate }: { date: string; setDate: (date: string) => void }) {
+  const router = useRouter();
+  const navigation = useNavigation();
+  const { owners } = useOwners(true);
   const { settings } = useSettings();
   const triggerRefresh = useRideLedgerStore(s => s.triggerRefresh);
 
-  const [date, setDate] = useState(initialDate);
-  const [commuteType, setCommuteType] = useState<CommuteType>('carpool');
-  const [tripSelection, setTripSelection] = useState<'both' | 'morning' | 'evening' | 'neither'>('both');
-  const [isExistingRecord, setIsExistingRecord] = useState(false);
+  const [existing] = useState(() => CommutesRepo.getCommuteByDate(date));
+  const isExistingRecord = existing !== null;
+  const morning = existing?.trips.find(trip => trip.trip_type === 'morning');
+  const evening = existing?.trips.find(trip => trip.trip_type === 'evening');
+  const activeOwners = owners.filter(owner => owner.is_active === 1);
+  const defaultOwner = activeOwners.find(owner => owner.id === settings.default_owner_id) ?? activeOwners[0];
+  const originalType = existing?.commute_type ?? 'carpool';
+  const originalSelection = morning && !evening ? 'morning' : evening && !morning ? 'evening' : 'both';
+  const [commuteType, setCommuteType] = useState<CommuteType>(originalType);
+  const [tripSelection, setTripSelection] = useState<'both' | TripType>(originalSelection);
+  const saved = useRef(false);
+  const [selectedMorningOwner, setMorningOwnerId] = useState(morning?.owner_id);
+  const [selectedEveningOwner, setEveningOwnerId] = useState(evening?.owner_id);
+  const morningOwnerId = selectedMorningOwner === undefined ? defaultOwner?.id : selectedMorningOwner;
+  const eveningOwnerId = selectedEveningOwner === undefined ? defaultOwner?.id : selectedEveningOwner;
+  const [morningFare, setMorningFareStr] = useState(morning ? String(morning.fare_paise / 100) : undefined);
+  const [eveningFare, setEveningFareStr] = useState(evening ? String(evening.fare_paise / 100) : undefined);
+  const morningFareStr = morningFare ?? String((owners.find(owner => owner.id === morningOwnerId)?.default_morning_fare_paise ?? 0) / 100);
+  const eveningFareStr = eveningFare ?? String((owners.find(owner => owner.id === eveningOwnerId)?.default_evening_fare_paise ?? 0) / 100);
 
-  // Default owner from settings or first available
-  const defaultOwnerId = settings.default_owner_id || (owners.length > 0 ? owners[0].id : null);
-
-  const [morningOwnerId, setMorningOwnerId] = useState<string | null>(defaultOwnerId);
-  const [morningFareStr, setMorningFareStr] = useState('60');
-
-  const [eveningOwnerId, setEveningOwnerId] = useState<string | null>(defaultOwnerId);
-  const [eveningFareStr, setEveningFareStr] = useState('60');
-
-  const [notes, setNotes] = useState('');
+  const [notes, setNotes] = useState(existing?.notes ?? '');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const morningSelected = commuteType === 'carpool' && tripSelection !== 'evening';
+  const eveningSelected = commuteType === 'carpool' && tripSelection !== 'morning';
+  const morningFarePaise = parseRupeesToPaise(morningFareStr);
+  const eveningFarePaise = parseRupeesToPaise(eveningFareStr);
+  const calculatedTotalPaise = (morningSelected ? morningFarePaise ?? 0 : 0) + (eveningSelected ? eveningFarePaise ?? 0 : 0);
 
-  // Sync default fares when owner changes
-  useEffect(() => {
-    if (!morningOwnerId && owners.length > 0) {
-      setMorningOwnerId(settings.default_owner_id || owners[0].id);
-    }
-    if (!eveningOwnerId && owners.length > 0) {
-      setEveningOwnerId(settings.default_owner_id || owners[0].id);
-    }
-  }, [owners, settings.default_owner_id, morningOwnerId, eveningOwnerId]);
+  const needsDriver = (morningSelected && !morningOwnerId && morning?.owner_id !== null)
+    || (eveningSelected && !eveningOwnerId && evening?.owner_id !== null);
+  const invalidFare = (morningSelected && morningFarePaise === null) || (eveningSelected && eveningFarePaise === null);
+  const isDirty = commuteType !== originalType || notes.trim() !== (existing?.notes ?? '')
+    || (commuteType === 'carpool' && (
+      tripSelection !== originalSelection
+      || (morningSelected && (selectedMorningOwner !== morning?.owner_id
+        || morningFare !== (morning ? String(morning.fare_paise / 100) : undefined)))
+      || (eveningSelected && (selectedEveningOwner !== evening?.owner_id
+        || eveningFare !== (evening ? String(evening.fare_paise / 100) : undefined)))
+    ));
 
-  useEffect(() => {
-    if (morningOwnerId) {
-      const owner = owners.find(o => o.id === morningOwnerId);
-      if (owner) {
-        setMorningFareStr(String(owner.default_morning_fare_paise / 100));
-      }
-    }
-  }, [morningOwnerId, owners]);
+  const confirmDiscard = (continueAction: () => void) => {
+    Alert.alert('Discard unsaved commute?', 'Your changes for this date will be lost.', [
+      { text: 'Keep editing', style: 'cancel' },
+      { text: 'Discard changes', style: 'destructive', onPress: continueAction },
+    ]);
+  };
 
-  useEffect(() => {
-    if (eveningOwnerId) {
-      const owner = owners.find(o => o.id === eveningOwnerId);
-      if (owner) {
-        setEveningFareStr(String(owner.default_evening_fare_paise / 100));
-      }
-    }
-  }, [eveningOwnerId, owners]);
+  usePreventRemove(isDirty, ({ data }) => {
+    const leave = () => navigation.dispatch(data.action);
+    if (saved.current)
+      leave();
+    else
+      confirmDiscard(leave);
+  });
 
-  // Load existing log for this date if present
-  useEffect(() => {
-    const existing = CommutesRepo.getCommuteByDate(date);
-    if (existing) {
-      setIsExistingRecord(true);
-      setCommuteType(existing.commute_type);
-      setNotes(existing.notes || '');
-
-      const morning = existing.trips.find(t => t.trip_type === 'morning');
-      const evening = existing.trips.find(t => t.trip_type === 'evening');
-
-      if (morning && evening) {
-        setTripSelection('both');
-        setMorningOwnerId(morning.owner_id || null);
-        setMorningFareStr(String(morning.fare_paise / 100));
-        setEveningOwnerId(evening.owner_id || null);
-        setEveningFareStr(String(evening.fare_paise / 100));
-      }
-      else if (morning) {
-        setTripSelection('morning');
-        setMorningOwnerId(morning.owner_id || null);
-        setMorningFareStr(String(morning.fare_paise / 100));
-      }
-      else if (evening) {
-        setTripSelection('evening');
-        setEveningOwnerId(evening.owner_id || null);
-        setEveningFareStr(String(evening.fare_paise / 100));
-      }
-      else {
-        setTripSelection('neither');
-      }
-    }
-    else {
-      setIsExistingRecord(false);
-      setCommuteType('carpool');
-      setTripSelection('both');
-      setNotes('');
-    }
-  }, [date]);
-
-  // Calculate live total
-  const morningFarePaise = rupeesToPaise(morningFareStr);
-  const eveningFarePaise = rupeesToPaise(eveningFareStr);
-
-  let calculatedTotalPaise = 0;
-  if (commuteType === 'carpool') {
-    if (tripSelection === 'both') {
-      calculatedTotalPaise = morningFarePaise + eveningFarePaise;
-    }
-    else if (tripSelection === 'morning') {
-      calculatedTotalPaise = morningFarePaise;
-    }
-    else if (tripSelection === 'evening') {
-      calculatedTotalPaise = eveningFarePaise;
-    }
-  }
+  const selectDate = (nextDate: string) => {
+    if (nextDate === date)
+      return;
+    if (isDirty)
+      confirmDiscard(() => setDate(nextDate));
+    else
+      setDate(nextDate);
+  };
 
   const handleSave = () => {
-    // Edge Case EC-B1: Future date check
+    if (saved.current)
+      return;
+
     if (date > getTodayDateString()) {
       Alert.alert(
         'Invalid Date',
@@ -155,47 +123,24 @@ export default function QuickLogScreen() {
       return;
     }
 
-    if (commuteType === 'carpool' && owners.length === 0) {
-      Alert.alert(
-        'Add Carpool Driver First',
-        'To track carpool trips and financial settlements, please add at least one driver or choose "Own Bike" or "Leave".',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Add Driver', onPress: () => router.push('/owners/edit') },
-        ],
-      );
-      return;
+    const tripsToRecord: { trip_type: TripType; owner_id: string | null; fare_paise: number }[] = [];
+    if (morningSelected) {
+      if (morningFarePaise === null || (!morningOwnerId && morning?.owner_id !== null)) {
+        Alert.alert('Check morning trip', 'Choose a driver and enter a valid fare with up to two decimal places.');
+        return;
+      }
+      tripsToRecord.push({ trip_type: 'morning', owner_id: morningOwnerId ?? null, fare_paise: morningFarePaise });
     }
-
-    if (commuteType === 'carpool' && tripSelection === 'neither') {
-      Alert.alert(
-        'No Trips Selected',
-        'Please select Morning, Evening, or Both for carpool trips, or choose "Leave" / "Own Bike".',
-      );
-      return;
+    if (eveningSelected) {
+      if (eveningFarePaise === null || (!eveningOwnerId && evening?.owner_id !== null)) {
+        Alert.alert('Check evening trip', 'Choose a driver and enter a valid fare with up to two decimal places.');
+        return;
+      }
+      tripsToRecord.push({ trip_type: 'evening', owner_id: eveningOwnerId ?? null, fare_paise: eveningFarePaise });
     }
 
     setIsSubmitting(true);
     try {
-      const tripsToRecord: { trip_type: TripType; owner_id?: string | null; fare_paise: number }[] = [];
-
-      if (commuteType === 'carpool') {
-        if (tripSelection === 'both' || tripSelection === 'morning') {
-          tripsToRecord.push({
-            trip_type: 'morning',
-            owner_id: morningOwnerId,
-            fare_paise: morningFarePaise,
-          });
-        }
-        if (tripSelection === 'both' || tripSelection === 'evening') {
-          tripsToRecord.push({
-            trip_type: 'evening',
-            owner_id: eveningOwnerId,
-            fare_paise: eveningFarePaise,
-          });
-        }
-      }
-
       CommutesRepo.logCommute({
         date,
         commute_type: commuteType,
@@ -203,28 +148,24 @@ export default function QuickLogScreen() {
         notes: notes.trim() || undefined,
       });
 
-      // Edge Case EC-A2: Auto-dismiss reminder notification if logging today
-      if (date === getTodayDateString()) {
-        OverlayManager.dismissReminderNotification().catch(() => {});
-      }
-
+      saved.current = true;
       triggerRefresh();
       showMessage({
-        message: isExistingRecord ? 'Commute Updated! ✏️' : 'Commute Logged Successfully! 🚗',
+        message: isExistingRecord ? 'Commute updated' : 'Commute logged',
         description:
           commuteType === 'carpool'
             ? `Recorded ${formatPaise(calculatedTotalPaise)} for ${formatDateWithDay(date)}`
-            : `Recorded as ${commuteType.replace('_', ' ')} for ${formatDateWithDay(date)}`,
+            : `Recorded for ${formatDateWithDay(date)}`,
         type: 'success',
         icon: 'success',
       });
 
       handleClose();
     }
-    catch (error: any) {
+    catch (error) {
       showMessage({
         message: 'Failed to save commute',
-        description: error.message || 'Something went wrong',
+        description: error instanceof Error ? error.message : 'Something went wrong',
         type: 'danger',
       });
     }
@@ -243,472 +184,93 @@ export default function QuickLogScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={{ paddingTop: insets.top }}
-      className="flex-1 bg-neutral-50 dark:bg-neutral-950"
-    >
-      <FocusAwareStatusBar />
+    <Screen form pinnedFooter>
 
-      {/* Top Header */}
-      <View className="flex-row items-center justify-between border-b border-neutral-200 bg-white px-5 py-4 dark:border-neutral-800 dark:bg-neutral-900">
-        <View>
-          <View className="flex-row items-center">
-            <Text className="text-xl font-bold text-neutral-900 dark:text-white">
-              {isExistingRecord ? 'Edit Commute' : 'Log Commute'}
-            </Text>
-            {isExistingRecord && (
-              <View className="ml-2.5 rounded-full bg-amber-100 px-2.5 py-0.5 dark:bg-amber-900/40">
-                <Text className="text-[10px] font-bold text-amber-800 uppercase dark:text-amber-300">
-                  Editing
-                </Text>
-              </View>
-            )}
-          </View>
-          <Text className="text-xs text-neutral-500 dark:text-neutral-400">
-            {formatDateWithDay(date)}
-          </Text>
+      <ScreenHeader
+        title={isExistingRecord ? 'Edit Commute' : 'Log Commute'}
+        subtitle={formatDateWithDay(date)}
+        trailing={<IconAction label="Close Quick Log" icon={<X size={20} color="#737373" />} onPress={handleClose} />}
+      />
+
+      <ScreenScroll>
+        <View className="mb-5 flex-row flex-wrap gap-2">
+          {[
+            { label: 'Today', value: getTodayDateString() },
+            { label: 'Yesterday', value: getYesterdayDateString() },
+          ].map(({ label, value }) => (
+            <ChoiceChip key={value} label={label} selected={date === value} onPress={() => selectDate(value)} />
+          ))}
         </View>
-        <TouchableOpacity
-          onPress={handleClose}
-          className="rounded-full bg-neutral-100 p-2 dark:bg-neutral-800"
-        >
-          <X size={20} color="#71717a" />
-        </TouchableOpacity>
-      </View>
 
-      <ScrollView className="flex-1 px-5 py-4" showsVerticalScrollIndicator={false}>
-        {/* Editing Alert Banner if already logged */}
-        {isExistingRecord && (
-          <View className="mb-4 flex-row items-center rounded-2xl border border-amber-200 bg-amber-50 p-3.5 dark:border-amber-900/50 dark:bg-amber-950/30">
-            <View className="mr-2.5 size-2 rounded-full bg-amber-500" />
-            <Text className="flex-1 text-xs font-medium text-amber-900 dark:text-amber-200">
-              This day was already logged. Saving changes will update your records and adjust driver balances accordingly.
-            </Text>
-          </View>
+        {existing && existing.total_allocated_paise > 0 && (
+          <Text className="mb-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            This commute has payments. You can change its notes or adjust fares without going below the amount paid.
+          </Text>
         )}
 
-        {/* Date Selector Row */}
-        <View className="mb-5 flex-row items-center justify-between rounded-2xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900">
-          <View className="flex-row items-center">
-            <CalendarIcon size={18} color="#FF6C00" />
-            <Text className="ml-2 font-medium text-neutral-700 dark:text-neutral-300">
-              Date:
-            </Text>
-          </View>
-          <View className="flex-row flex-wrap items-center justify-end gap-1.5">
-            <TouchableOpacity
-              onPress={() => setDate(getTodayDateString())}
-              className={`rounded-lg px-2.5 py-1 ${
-                date === getTodayDateString()
-                  ? 'bg-primary-600 dark:bg-primary-500'
-                  : 'bg-neutral-100 dark:bg-neutral-800'
-              }`}
-            >
-              <Text
-                className={`text-xs font-semibold ${
-                  date === getTodayDateString()
-                    ? 'text-white'
-                    : 'text-neutral-600 dark:text-neutral-300'
-                }`}
-              >
-                Today
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={() => setDate(getYesterdayDateString())}
-              className={`rounded-lg px-2.5 py-1 ${
-                date === getYesterdayDateString()
-                  ? 'bg-primary-600 dark:bg-primary-500'
-                  : 'bg-neutral-100 dark:bg-neutral-800'
-              }`}
-            >
-              <Text
-                className={`text-xs font-semibold ${
-                  date === getYesterdayDateString()
-                    ? 'text-white'
-                    : 'text-neutral-600 dark:text-neutral-300'
-                }`}
-              >
-                Yesterday
-              </Text>
-            </TouchableOpacity>
-
-            {date !== getTodayDateString() && date !== getYesterdayDateString() && (
-              <View className="rounded-lg bg-primary-600 px-2.5 py-1 dark:bg-primary-500">
-                <Text className="text-xs font-bold text-white">
-                  {formatDateWithDay(date)}
-                </Text>
-              </View>
-            )}
-          </View>
+        <Text className="mb-2 text-sm font-semibold text-neutral-700 dark:text-neutral-200">How did you commute?</Text>
+        <View className="mb-5 gap-2">
+          <SelectableCard title="Carpool" icon={<Car size={18} color="#ad4700" />} selected={commuteType === 'carpool'} onPress={() => setCommuteType('carpool')} className="min-h-12 px-3 py-2" />
+          <SelectableCard title="Own Bike" icon={<Bike size={18} color="#2563eb" />} selected={commuteType === 'own_vehicle'} onPress={() => setCommuteType('own_vehicle')} className="min-h-12 px-3 py-2" />
+          <SelectableCard title="Leave / Off" icon={<Home size={18} color="#737373" />} selected={commuteType === 'leave'} onPress={() => setCommuteType('leave')} className="min-h-12 px-3 py-2" />
+          {commuteType === 'other' && (
+            <Text className="text-sm font-semibold text-neutral-700 dark:text-neutral-200">Current commute type: Other</Text>
+          )}
         </View>
 
-        {/* Question: How did you commute today? */}
-        <Text className="mb-3 text-sm font-semibold tracking-wider text-neutral-500 uppercase dark:text-neutral-400">
-          How did you commute?
-        </Text>
-
-        <View className="mb-6 flex-row flex-wrap gap-2">
-          {/* 1. Carpool */}
-          <TouchableOpacity
-            onPress={() => setCommuteType('carpool')}
-            className={`min-w-[45%] flex-1 flex-row items-center rounded-2xl border p-3.5 ${
-              commuteType === 'carpool'
-                ? 'border-primary-600 bg-primary-50 dark:border-primary-500 dark:bg-primary-950/60'
-                : 'border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900'
-            }`}
-          >
-            <View
-              className={`rounded-xl p-2 ${
-                commuteType === 'carpool' ? 'bg-primary-600 dark:bg-primary-500' : 'bg-neutral-100 dark:bg-neutral-800'
-              }`}
-            >
-              <Car size={18} color={commuteType === 'carpool' ? '#ffffff' : '#71717a'} />
-            </View>
-            <View className="ml-3">
-              <Text
-                className={`font-bold ${
-                  commuteType === 'carpool'
-                    ? 'text-primary-950 dark:text-primary-100'
-                    : 'text-neutral-800 dark:text-neutral-200'
-                }`}
-              >
-                Carpool
-              </Text>
-              <Text
-                className={`text-xs ${
-                  commuteType === 'carpool'
-                    ? 'font-medium text-primary-800 dark:text-primary-200/90'
-                    : 'text-neutral-500 dark:text-neutral-400'
-                }`}
-              >
-                Shared ride
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          {/* 2. Own Bike / Vehicle */}
-          <TouchableOpacity
-            onPress={() => setCommuteType('own_vehicle')}
-            className={`min-w-[45%] flex-1 flex-row items-center rounded-2xl border p-3.5 ${
-              commuteType === 'own_vehicle'
-                ? 'border-blue-600 bg-blue-50 dark:border-blue-500 dark:bg-blue-950/60'
-                : 'border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900'
-            }`}
-          >
-            <View
-              className={`rounded-xl p-2 ${
-                commuteType === 'own_vehicle' ? 'bg-blue-600 dark:bg-blue-500' : 'bg-neutral-100 dark:bg-neutral-800'
-              }`}
-            >
-              <Bike size={18} color={commuteType === 'own_vehicle' ? '#ffffff' : '#71717a'} />
-            </View>
-            <View className="ml-3">
-              <Text
-                className={`font-bold ${
-                  commuteType === 'own_vehicle'
-                    ? 'text-blue-950 dark:text-blue-100'
-                    : 'text-neutral-800 dark:text-neutral-200'
-                }`}
-              >
-                Own Bike
-              </Text>
-              <Text
-                className={`text-xs ${
-                  commuteType === 'own_vehicle'
-                    ? 'font-medium text-blue-800 dark:text-blue-200/90'
-                    : 'text-neutral-500 dark:text-neutral-400'
-                }`}
-              >
-                ₹0 expense
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          {/* 3. Leave / Off */}
-          <TouchableOpacity
-            onPress={() => setCommuteType('leave')}
-            className={`min-w-[45%] flex-1 flex-row items-center rounded-2xl border p-3.5 ${
-              commuteType === 'leave'
-                ? 'border-neutral-600 bg-neutral-100 dark:border-neutral-400 dark:bg-neutral-800'
-                : 'border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900'
-            }`}
-          >
-            <View
-              className={`rounded-xl p-2 ${
-                commuteType === 'leave' ? 'bg-neutral-700 dark:bg-neutral-600' : 'bg-neutral-100 dark:bg-neutral-800'
-              }`}
-            >
-              <Home size={18} color={commuteType === 'leave' ? '#ffffff' : '#71717a'} />
-            </View>
-            <View className="ml-3">
-              <Text
-                className={`font-bold ${
-                  commuteType === 'leave'
-                    ? 'text-neutral-900 dark:text-white'
-                    : 'text-neutral-800 dark:text-neutral-200'
-                }`}
-              >
-                Leave / Off
-              </Text>
-              <Text
-                className={`text-xs ${
-                  commuteType === 'leave'
-                    ? 'font-medium text-neutral-700 dark:text-neutral-300'
-                    : 'text-neutral-500 dark:text-neutral-400'
-                }`}
-              >
-                No commute
-              </Text>
-            </View>
-          </TouchableOpacity>
-        </View>
-
-        {/* If Carpool Selected: Trip Breakdown */}
         {commuteType === 'carpool' && (
-          <View className="gap-4">
-            <Text className="text-sm font-semibold tracking-wider text-neutral-500 uppercase dark:text-neutral-400">
-              Which trips did you take?
-            </Text>
-
-            {/* Trip Segment Buttons */}
-            <View className="flex-row rounded-2xl bg-neutral-200/80 p-1 dark:bg-neutral-800">
-              <TouchableOpacity
-                onPress={() => setTripSelection('both')}
-                className={`flex-1 items-center justify-center rounded-xl py-2.5 ${
-                  tripSelection === 'both' ? 'bg-white shadow-sm dark:bg-neutral-700' : ''
-                }`}
-              >
-                <Text
-                  className={`text-xs font-bold ${
-                    tripSelection === 'both'
-                      ? 'text-primary-600 dark:text-primary-300'
-                      : 'text-neutral-600 dark:text-neutral-400'
-                  }`}
-                >
-                  Both (₹120)
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => setTripSelection('morning')}
-                className={`flex-1 items-center justify-center rounded-xl py-2.5 ${
-                  tripSelection === 'morning' ? 'bg-white shadow-sm dark:bg-neutral-700' : ''
-                }`}
-              >
-                <Text
-                  className={`text-xs font-bold ${
-                    tripSelection === 'morning'
-                      ? 'text-primary-600 dark:text-primary-300'
-                      : 'text-neutral-600 dark:text-neutral-400'
-                  }`}
-                >
-                  Morning Only
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => setTripSelection('evening')}
-                className={`flex-1 items-center justify-center rounded-xl py-2.5 ${
-                  tripSelection === 'evening' ? 'bg-white shadow-sm dark:bg-neutral-700' : ''
-                }`}
-              >
-                <Text
-                  className={`text-xs font-bold ${
-                    tripSelection === 'evening'
-                      ? 'text-primary-600 dark:text-primary-300'
-                      : 'text-neutral-600 dark:text-neutral-400'
-                  }`}
-                >
-                  Evening Only
-                </Text>
-              </TouchableOpacity>
+          <View className="gap-3">
+            <Text className="text-sm font-semibold text-neutral-700 dark:text-neutral-200">Which trips did you take?</Text>
+            <View className="flex-row flex-wrap gap-2">
+              <ChoiceChip label="Both" selected={tripSelection === 'both'} onPress={() => setTripSelection('both')} />
+              <ChoiceChip label="Morning" selected={tripSelection === 'morning'} onPress={() => setTripSelection('morning')} />
+              <ChoiceChip label="Evening" selected={tripSelection === 'evening'} onPress={() => setTripSelection('evening')} />
             </View>
 
-            {/* Morning Trip Config */}
-            {(tripSelection === 'both' || tripSelection === 'morning') && (
-              <View className="rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
-                <View className="flex-row items-center justify-between">
-                  <View className="flex-row items-center">
-                    <View className="rounded-lg bg-amber-50 p-1.5 dark:bg-amber-950/40">
-                      <Sun size={16} color="#d97706" />
-                    </View>
-                    <Text className="ml-2 font-bold text-neutral-800 dark:text-neutral-200">
-                      Morning Trip
-                    </Text>
-                  </View>
-                  <Text className="text-xs text-neutral-500">Home → Office</Text>
-                </View>
-
-                {/* Owner Selection for Morning */}
-                <Text className="mt-3 mb-1.5 text-xs font-medium text-neutral-500">
-                  Carpool Owner
+            {needsDriver && (
+              <View className="rounded-2xl border border-primary-200 bg-primary-50 p-3 dark:border-primary-800 dark:bg-primary-950">
+                <Text className="text-sm text-primary-950 dark:text-primary-100">
+                  Add a driver to record the fare and track what you owe.
                 </Text>
-                {owners.length === 0 ? (
-                  <View className="mb-2 rounded-xl border border-dashed border-amber-300 bg-amber-50/70 p-3 dark:border-amber-800/60 dark:bg-amber-950/20">
-                    <Text className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                      No carpool drivers added yet
-                    </Text>
-                    <Text className="mt-0.5 text-[11px] text-amber-800/80 dark:text-amber-300/80">
-                      Add your driver to track rides and calculate balances.
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => router.push('/owners/edit')}
-                      className="mt-2.5 self-start rounded-lg bg-amber-600 px-3 py-1.5 active:bg-amber-700"
-                    >
-                      <Text className="text-xs font-bold text-white">+ Add Driver</Text>
-                    </TouchableOpacity>
-                  </View>
-                ) : (
-                  <View className="flex-row flex-wrap gap-2">
-                    {owners.map((owner) => {
-                      const isSelected = morningOwnerId === owner.id;
-                      return (
-                        <TouchableOpacity
-                          key={owner.id}
-                          onPress={() => setMorningOwnerId(owner.id)}
-                          className={`flex-row items-center rounded-xl border px-3 py-2 ${
-                            isSelected
-                              ? 'border-primary-600 bg-primary-50 dark:border-primary-500 dark:bg-primary-950/60'
-                              : 'border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-800/60'
-                          }`}
-                        >
-                          <User size={13} color={isSelected ? '#FF6C00' : '#71717a'} />
-                          <Text
-                            className={`ml-1.5 text-xs font-semibold ${
-                              isSelected
-                                ? 'text-primary-950 dark:text-primary-100'
-                                : 'text-neutral-700 dark:text-neutral-300'
-                            }`}
-                          >
-                            {owner.name}
-                          </Text>
-                          {isSelected && <Check size={12} color="#FF6C00" className="ml-1" />}
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                )}
-
-                {/* Fare Input for Morning */}
-                <View className="mt-3 flex-row items-center justify-between">
-                  <Text className="text-xs font-medium text-neutral-500">Morning Fare (₹)</Text>
-                  <View className="w-24 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-1.5 dark:border-neutral-700 dark:bg-neutral-800">
-                    <TextInput
-                      value={morningFareStr}
-                      onChangeText={setMorningFareStr}
-                      keyboardType="numeric"
-                      className="text-right font-bold text-neutral-900 dark:text-white"
-                      placeholder="60"
-                      placeholderTextColor="#a1a1aa"
-                    />
-                  </View>
-                </View>
+                <TouchableOpacity
+                  onPress={() => router.push('/owners/edit')}
+                  accessibilityRole="button"
+                  className="mt-2 min-h-12 justify-center self-start rounded-xl bg-primary-600 px-4"
+                >
+                  <Text className="text-sm font-semibold text-white">Add driver</Text>
+                </TouchableOpacity>
               </View>
             )}
-
-            {/* Evening Trip Config */}
-            {(tripSelection === 'both' || tripSelection === 'evening') && (
-              <View className="rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
-                <View className="flex-row items-center justify-between">
-                  <View className="flex-row items-center">
-                    <View className="rounded-lg bg-indigo-50 p-1.5 dark:bg-indigo-950/40">
-                      <Moon size={16} color="#6366F1" />
-                    </View>
-                    <Text className="ml-2 font-bold text-neutral-800 dark:text-neutral-200">
-                      Evening Trip
-                    </Text>
-                  </View>
-                  <Text className="text-xs text-neutral-500">Office → Home</Text>
-                </View>
-
-                {/* Owner Selection for Evening */}
-                <Text className="mt-3 mb-1.5 text-xs font-medium text-neutral-500">
-                  Carpool Owner
-                </Text>
-                {owners.length === 0 ? (
-                  <View className="mb-2 rounded-xl border border-dashed border-amber-300 bg-amber-50/70 p-3 dark:border-amber-800/60 dark:bg-amber-950/20">
-                    <Text className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                      No carpool drivers added yet
-                    </Text>
-                    <Text className="mt-0.5 text-[11px] text-amber-800/80 dark:text-amber-300/80">
-                      Add your driver to track rides and calculate balances.
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => router.push('/owners/edit')}
-                      className="mt-2.5 self-start rounded-lg bg-amber-600 px-3 py-1.5 active:bg-amber-700"
-                    >
-                      <Text className="text-xs font-bold text-white">+ Add Driver</Text>
-                    </TouchableOpacity>
-                  </View>
-                ) : (
-                  <View className="flex-row flex-wrap gap-2">
-                    {owners.map((owner) => {
-                      const isSelected = eveningOwnerId === owner.id;
-                      return (
-                        <TouchableOpacity
-                          key={owner.id}
-                          onPress={() => setEveningOwnerId(owner.id)}
-                          className={`flex-row items-center rounded-xl border px-3 py-2 ${
-                            isSelected
-                              ? 'border-primary-600 bg-primary-50 dark:border-primary-500 dark:bg-primary-950/60'
-                              : 'border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-800/60'
-                          }`}
-                        >
-                          <User size={13} color={isSelected ? '#FF6C00' : '#71717a'} />
-                          <Text
-                            className={`ml-1.5 text-xs font-semibold ${
-                              isSelected
-                                ? 'text-primary-950 dark:text-primary-100'
-                                : 'text-neutral-700 dark:text-neutral-300'
-                            }`}
-                          >
-                            {owner.name}
-                          </Text>
-                          {isSelected && <Check size={12} color="#FF6C00" className="ml-1" />}
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                )}
-
-                {/* Fare Input for Evening */}
-                <View className="mt-3 flex-row items-center justify-between">
-                  <Text className="text-xs font-medium text-neutral-500">Evening Fare (₹)</Text>
-                  <View className="w-24 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-1.5 dark:border-neutral-700 dark:bg-neutral-800">
-                    <TextInput
-                      value={eveningFareStr}
-                      onChangeText={setEveningFareStr}
-                      keyboardType="numeric"
-                      className="text-right font-bold text-neutral-900 dark:text-white"
-                      placeholder="60"
-                      placeholderTextColor="#a1a1aa"
-                    />
-                  </View>
-                </View>
-              </View>
+            {morningSelected && (morningOwnerId || morning?.owner_id === null) && (
+              <TripFields
+                direction="morning"
+                drivers={owners.filter(owner => owner.is_active === 1 || owner.id === morningOwnerId)}
+                driverId={morningOwnerId}
+                onSelectDriver={(id) => {
+                  if (id !== morningOwnerId) {
+                    setMorningOwnerId(id);
+                    setMorningFareStr(undefined);
+                  }
+                }}
+                fare={morningFareStr}
+                onChangeFare={setMorningFareStr}
+              />
             )}
-
-            {/* Total Fare Summary Banner */}
-            <View className="flex-row items-center justify-between rounded-2xl bg-primary-600 p-4 shadow-sm dark:bg-primary-700">
-              <View>
-                <Text className="text-xs font-bold tracking-wider text-white/95 uppercase">
-                  Total Carpool Expense
-                </Text>
-                <Text className="mt-0.5 text-xs font-medium text-white/80">
-                  {tripSelection === 'both'
-                    ? 'Morning + Evening'
-                    : tripSelection === 'morning'
-                      ? 'Morning only'
-                      : 'Evening only'}
-                </Text>
-              </View>
-              <Text className="text-2xl font-black text-white">
-                {formatPaise(calculatedTotalPaise)}
-              </Text>
-            </View>
+            {eveningSelected && (eveningOwnerId || evening?.owner_id === null) && (
+              <TripFields
+                direction="evening"
+                drivers={owners.filter(owner => owner.is_active === 1 || owner.id === eveningOwnerId)}
+                driverId={eveningOwnerId}
+                onSelectDriver={(id) => {
+                  if (id !== eveningOwnerId) {
+                    setEveningOwnerId(id);
+                    setEveningFareStr(undefined);
+                  }
+                }}
+                fare={eveningFareStr}
+                onChangeFare={setEveningFareStr}
+              />
+            )}
           </View>
         )}
 
@@ -720,31 +282,81 @@ export default function QuickLogScreen() {
           <TextInput
             value={notes}
             onChangeText={setNotes}
+            accessibilityLabel="Commute notes"
+            multiline
             placeholder="e.g. Late shift, split toll, rainy day"
             placeholderTextColor="#a1a1aa"
             className="rounded-2xl border border-neutral-200 bg-white p-3.5 text-sm text-neutral-900 dark:border-neutral-800 dark:bg-neutral-900 dark:text-white"
           />
         </View>
 
-        <View className="h-28" />
-      </ScrollView>
+      </ScreenScroll>
 
       {/* Floating Save Button */}
-      <View
-        style={{ paddingBottom: Math.max(20, insets.bottom + 12) }}
-        className="border-t border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900"
-      >
+      <ScreenFooter>
+        {commuteType === 'carpool' && !needsDriver && (
+          <View accessibilityLiveRegion="polite" className="mb-3 flex-row flex-wrap items-center justify-between gap-2">
+            <Text className="mr-2 flex-1 text-sm text-neutral-700 dark:text-neutral-300">{invalidFare ? 'Enter a valid fare' : 'Total fare'}</Text>
+            {!invalidFare && <Text className="shrink-0 text-lg font-bold text-neutral-900 tabular-nums dark:text-white">{formatPaise(calculatedTotalPaise)}</Text>}
+          </View>
+        )}
         <TouchableOpacity
           onPress={handleSave}
-          disabled={isSubmitting}
-          className="flex-row items-center justify-center rounded-2xl bg-primary-600 py-4 shadow-md active:bg-primary-700"
+          disabled={isSubmitting || needsDriver || invalidFare}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: isSubmitting || needsDriver || invalidFare }}
+          className="min-h-12 flex-row items-center justify-center rounded-2xl bg-primary-600 px-4 py-3 active:bg-primary-700 disabled:opacity-60"
         >
           <Check size={20} color="#ffffff" />
-          <Text className="ml-2 text-base font-bold text-white">
+          <Text className="ml-2 shrink text-center text-base font-bold text-white">
             {isSubmitting ? 'Saving...' : isExistingRecord ? 'Update Commute' : 'Save Commute'}
           </Text>
         </TouchableOpacity>
+      </ScreenFooter>
+    </Screen>
+  );
+}
+
+function TripFields({ direction, drivers, driverId, onSelectDriver, fare, onChangeFare }: {
+  direction: TripType;
+  drivers: ReturnType<typeof useOwners>['owners'];
+  driverId?: string | null;
+  onSelectDriver: (id: string) => void;
+  fare: string;
+  onChangeFare: (fare: string) => void;
+}) {
+  const title = direction === 'morning' ? 'Morning' : 'Evening';
+  return (
+    <View className="gap-3 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+      <View className="flex-row items-center gap-2">
+        {direction === 'morning' ? <Sun size={18} color="#b45309" /> : <Moon size={18} color="#6366f1" />}
+        <Text className="mr-2 flex-1 font-bold text-neutral-900 dark:text-white">
+          {title}
+          {' '}
+          trip
+        </Text>
       </View>
-    </KeyboardAvoidingView>
+      <View className="flex-row flex-wrap gap-2">
+        {driverId === null && <Text className="py-2 text-sm text-neutral-600 dark:text-neutral-300">Unassigned driver</Text>}
+        {drivers.map(driver => (
+          <ChoiceChip
+            key={driver.id}
+            label={driver.is_active ? driver.name : `${driver.name} (archived)`}
+            selected={driver.id === driverId}
+            onPress={() => onSelectDriver(driver.id)}
+          />
+        ))}
+      </View>
+      <View className="flex-row flex-wrap items-center gap-2">
+        <Text className="mr-2 flex-1 text-sm text-neutral-700 dark:text-neutral-300">Fare (₹)</Text>
+        <TextInput
+          value={fare}
+          onChangeText={onChangeFare}
+          keyboardType="decimal-pad"
+          accessibilityLabel={`${title} fare in rupees`}
+          className="min-h-12 min-w-24 rounded-xl border border-neutral-200 bg-neutral-50 px-3 text-right font-semibold text-neutral-900 dark:border-neutral-700 dark:bg-neutral-800 dark:text-white"
+        />
+      </View>
+    </View>
   );
 }

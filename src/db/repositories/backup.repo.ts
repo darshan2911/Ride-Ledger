@@ -1,16 +1,94 @@
+import { z } from 'zod';
+import { getTodayDateString, isLedgerDate } from '@/lib/currency';
 import { getDatabase, recordAuditLog } from '../database';
 import { CommutesRepo } from './commutes.repo';
 
-export type BackupData = {
-  version: number;
-  exported_at: string;
-  app_settings: any[];
-  carpool_owners: any[];
-  commute_days: any[];
-  commute_trips: any[];
-  payments: any[];
-  payment_allocations: any[];
-};
+const id = z.string().min(1);
+const date = z.string().refine(isLedgerDate);
+const paise = z.number().int().nonnegative();
+const flag = z.union([z.literal(0), z.literal(1)]);
+const hour = z.number().int().min(0).max(23);
+const minute = z.number().int().min(0).max(59);
+const timestamps = { created_at: z.string(), updated_at: z.string() };
+const notes = z.string().nullable();
+
+const backupSchema = z.object({
+  version: z.literal(1),
+  exported_at: z.string(),
+  app_settings: z.tuple([z.object({
+    id: z.literal('default'),
+    reminder_enabled: flag,
+    reminder_hour: hour,
+    reminder_minute: minute,
+    secondary_reminder_enabled: flag.default(0),
+    secondary_reminder_hour: hour.default(22),
+    secondary_reminder_minute: minute.default(0),
+    default_owner_id: id.nullable(),
+    theme: z.enum(['system', 'light', 'dark']),
+    currency: z.string(),
+    currency_symbol: z.string(),
+    working_days: z.string().regex(/^[1-7](?:,[1-7])*$/).default('1,2,3,4,5'),
+    tracking_start_date: date.nullish(),
+  })]),
+  carpool_owners: z.array(z.object({
+    id,
+    name: z.string().trim().min(1),
+    phone: notes,
+    default_morning_fare_paise: paise,
+    default_evening_fare_paise: paise,
+    notes,
+    is_active: flag,
+    ...timestamps,
+  })),
+  commute_days: z.array(z.object({
+    id,
+    date,
+    commute_type: z.enum(['carpool', 'own_vehicle', 'leave', 'other']),
+    notes,
+    ...timestamps,
+  })),
+  commute_trips: z.array(z.object({
+    id,
+    commute_day_id: id,
+    owner_id: id.nullable(),
+    trip_type: z.enum(['morning', 'evening']),
+    fare_paise: paise,
+    ...timestamps,
+  })),
+  payments: z.array(z.object({
+    id,
+    owner_id: id,
+    amount_paise: paise.positive(),
+    payment_date: date,
+    payment_method: z.enum(['upi', 'cash', 'bank_transfer', 'other']),
+    notes,
+    ...timestamps,
+  })),
+  payment_allocations: z.array(z.object({
+    id,
+    payment_id: id,
+    commute_trip_id: id,
+    allocated_amount_paise: paise.positive(),
+    created_at: z.string(),
+  })),
+  audit_logs: z.array(z.object({
+    id,
+    entity_type: z.string(),
+    entity_id: id,
+    action: z.enum(['create', 'update', 'delete', 'settle']),
+    previous_data: notes,
+    updated_data: notes,
+    created_at: z.string(),
+  })).default([]),
+});
+
+type BackupData = z.output<typeof backupSchema>;
+
+function csvText(value: string): string {
+  const escaped = value.replace(/"/g, '""');
+  const prefix = /^[\t\r\n]|^\s*[=+@-]/.test(value) ? '\'' : '';
+  return `"${prefix}${escaped}"`;
+}
 
 export const BackupRepo = {
   exportDatabaseToJson(): BackupData {
@@ -18,12 +96,13 @@ export const BackupRepo = {
     return {
       version: 1,
       exported_at: new Date().toISOString(),
-      app_settings: db.getAllSync('SELECT * FROM app_settings'),
+      app_settings: [db.getFirstSync<BackupData['app_settings'][0]>('SELECT * FROM app_settings WHERE id = \'default\'')!],
       carpool_owners: db.getAllSync('SELECT * FROM carpool_owners'),
       commute_days: db.getAllSync('SELECT * FROM commute_days'),
       commute_trips: db.getAllSync('SELECT * FROM commute_trips'),
       payments: db.getAllSync('SELECT * FROM payments'),
       payment_allocations: db.getAllSync('SELECT * FROM payment_allocations'),
+      audit_logs: db.getAllSync('SELECT * FROM audit_logs'),
     };
   },
 
@@ -48,140 +127,78 @@ export const BackupRepo = {
       return [
         `"${c.date}"`,
         `"${c.commute_type}"`,
-        `"${morning?.owner_name || ''}"`,
+        csvText(morning?.owner_name ?? ''),
         (morning ? morning.fare_paise / 100 : 0).toFixed(2),
-        `"${evening?.owner_name || ''}"`,
+        csvText(evening?.owner_name ?? ''),
         (evening ? evening.fare_paise / 100 : 0).toFixed(2),
         (c.total_fare_paise / 100).toFixed(2),
         `"${c.payment_status}"`,
-        `"${(c.notes || '').replace(/"/g, '""')}"`,
+        csvText(c.notes ?? ''),
       ].join(',');
     });
 
     return [headers.join(','), ...rows].join('\n');
   },
 
-  importDatabaseFromJson(jsonData: BackupData): { success: boolean; message: string } {
+  importDatabaseFromJson(jsonData: unknown): { success: boolean; message: string } {
+    const parsed = backupSchema.safeParse(jsonData);
+    if (!parsed.success)
+      return { success: false, message: 'Choose a complete, supported RideLedger backup.' };
+
+    const { version: _version, exported_at: _exportedAt, ...data } = parsed.data;
+    data.app_settings[0].tracking_start_date ??= getTodayDateString();
+    const tables = [
+      'carpool_owners',
+      'app_settings',
+      'commute_days',
+      'commute_trips',
+      'payments',
+      'payment_allocations',
+      'audit_logs',
+    ] as const;
     const db = getDatabase();
-
-    if (!jsonData || typeof jsonData !== 'object' || !Array.isArray(jsonData.carpool_owners)) {
-      return { success: false, message: 'Invalid backup file structure.' };
-    }
-
     try {
       db.withTransactionSync(() => {
-        // Clear existing data safely
-        db.execSync('PRAGMA foreign_keys = OFF;');
-        db.runSync('DELETE FROM payment_allocations;');
-        db.runSync('DELETE FROM payments;');
-        db.runSync('DELETE FROM commute_trips;');
-        db.runSync('DELETE FROM commute_days;');
-        db.runSync('DELETE FROM carpool_owners;');
-        db.runSync('DELETE FROM app_settings;');
+        for (const table of [...tables].reverse())
+          db.runSync(`DELETE FROM ${table}`);
 
-        // Insert app settings
-        if (Array.isArray(jsonData.app_settings)) {
-          for (const s of jsonData.app_settings) {
+        for (const table of tables) {
+          for (const row of data[table]) {
+            const columns = Object.keys(row);
+            const placeholders = columns.map(() => '?').join(', ');
             db.runSync(
-              `INSERT INTO app_settings (
-                id, reminder_enabled, reminder_hour, reminder_minute,
-                secondary_reminder_enabled, secondary_reminder_hour, secondary_reminder_minute,
-                default_owner_id, theme, currency, currency_symbol, working_days
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              [
-                s.id,
-                s.reminder_enabled,
-                s.reminder_hour,
-                s.reminder_minute,
-                s.secondary_reminder_enabled ?? 0,
-                s.secondary_reminder_hour ?? 22,
-                s.secondary_reminder_minute ?? 0,
-                s.default_owner_id,
-                s.theme,
-                s.currency,
-                s.currency_symbol,
-                s.working_days,
-              ],
+              `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders})`,
+              Object.values(row),
             );
           }
         }
 
-        // Insert carpool owners
-        if (Array.isArray(jsonData.carpool_owners)) {
-          for (const o of jsonData.carpool_owners) {
-            db.runSync(
-              `INSERT INTO carpool_owners (
-                id, name, phone, default_morning_fare_paise, default_evening_fare_paise,
-                notes, is_active, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              [
-                o.id,
-                o.name,
-                o.phone,
-                o.default_morning_fare_paise,
-                o.default_evening_fare_paise,
-                o.notes,
-                o.is_active,
-                o.created_at,
-                o.updated_at,
-              ],
-            );
-          }
-        }
+        const invalid = db.getFirstSync(`
+          SELECT 1 FROM payment_allocations a
+            JOIN payments p ON p.id = a.payment_id
+            JOIN commute_trips t ON t.id = a.commute_trip_id
+            WHERE p.owner_id IS NOT t.owner_id
+          UNION ALL
+          SELECT 1 FROM payment_allocations a JOIN payments p ON p.id = a.payment_id
+            GROUP BY p.id HAVING SUM(a.allocated_amount_paise) > p.amount_paise
+          UNION ALL
+          SELECT 1 FROM payment_allocations a JOIN commute_trips t ON t.id = a.commute_trip_id
+            GROUP BY t.id HAVING SUM(a.allocated_amount_paise) > t.fare_paise
+          UNION ALL
+          SELECT 1 FROM commute_trips t JOIN commute_days d ON d.id = t.commute_day_id
+            GROUP BY t.commute_day_id, t.trip_type HAVING COUNT(*) > 1 OR d.commute_type != 'carpool'
+          LIMIT 1
+        `);
+        if (invalid)
+          throw new Error('Backup contains inconsistent trips or payment allocations.');
 
-        // Insert commute days
-        if (Array.isArray(jsonData.commute_days)) {
-          for (const d of jsonData.commute_days) {
-            db.runSync(
-              `INSERT INTO commute_days (id, date, commute_type, notes, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?)`,
-              [d.id, d.date, d.commute_type, d.notes, d.created_at, d.updated_at],
-            );
-          }
-        }
-
-        // Insert commute trips
-        if (Array.isArray(jsonData.commute_trips)) {
-          for (const t of jsonData.commute_trips) {
-            db.runSync(
-              `INSERT INTO commute_trips (id, commute_day_id, owner_id, trip_type, fare_paise, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
-              [t.id, t.commute_day_id, t.owner_id, t.trip_type, t.fare_paise, t.created_at, t.updated_at],
-            );
-          }
-        }
-
-        // Insert payments
-        if (Array.isArray(jsonData.payments)) {
-          for (const p of jsonData.payments) {
-            db.runSync(
-              `INSERT INTO payments (id, owner_id, amount_paise, payment_date, payment_method, notes, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-              [p.id, p.owner_id, p.amount_paise, p.payment_date, p.payment_method, p.notes, p.created_at, p.updated_at],
-            );
-          }
-        }
-
-        // Insert payment allocations
-        if (Array.isArray(jsonData.payment_allocations)) {
-          for (const a of jsonData.payment_allocations) {
-            db.runSync(
-              `INSERT INTO payment_allocations (id, payment_id, commute_trip_id, allocated_amount_paise, created_at)
-               VALUES (?, ?, ?, ?, ?)`,
-              [a.id, a.payment_id, a.commute_trip_id, a.allocated_amount_paise, a.created_at],
-            );
-          }
-        }
-
-        db.execSync('PRAGMA foreign_keys = ON;');
         recordAuditLog('system', 'backup', 'update', null, { restored_at: new Date().toISOString() });
       });
 
       return { success: true, message: 'Data restored successfully.' };
     }
-    catch (error: any) {
-      console.error('Import error:', error);
-      return { success: false, message: error.message || 'Import failed.' };
+    catch {
+      return { success: false, message: 'The backup contains records RideLedger could not restore. Your current data is intact.' };
     }
   },
 };

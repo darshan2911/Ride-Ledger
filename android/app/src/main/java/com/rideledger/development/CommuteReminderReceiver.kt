@@ -1,7 +1,6 @@
 package com.rideledger.development
 
 import android.app.AlarmManager
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -11,7 +10,6 @@ import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -31,7 +29,7 @@ class CommuteReminderReceiver : BroadcastReceiver() {
         const val TAG = "CommuteReminderReceiver"
 
         fun getTodayDateString(): String {
-            return SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+            return SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date())
         }
 
         fun isDateLogged(context: Context, dateStr: String): Boolean {
@@ -174,23 +172,12 @@ class CommuteReminderReceiver : BroadcastReceiver() {
             }
 
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarmManager.setExactAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        triggerTimeMillis,
-                        pendingIntent
-                    )
-                } else {
-                    alarmManager.setExact(
-                        AlarmManager.RTC_WAKEUP,
-                        triggerTimeMillis,
-                        pendingIntent
-                    )
-                }
-                Log.d(TAG, "Scheduled alarm for $triggerTimeMillis (isTest=$isTest)")
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTimeMillis, pendingIntent)
             } catch (e: SecurityException) {
-                Log.e(TAG, "SecurityException while scheduling exact alarm: ${e.message}")
+                if (isTest) throw e
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTimeMillis, pendingIntent)
             }
+            Log.d(TAG, "Scheduled alarm for $triggerTimeMillis (isTest=$isTest)")
         }
 
         fun cancelAlarm(context: Context) {
@@ -216,8 +203,9 @@ class CommuteReminderReceiver : BroadcastReceiver() {
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        if (Intent.ACTION_BOOT_COMPLETED == action) {
-            val isEnabled = prefs.getBoolean("reminder_enabled", true)
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_TIME_CHANGED ||
+            action == Intent.ACTION_TIMEZONE_CHANGED || action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) {
+            val isEnabled = prefs.getBoolean("reminder_enabled", false)
             val hour = prefs.getInt("reminder_hour", 21)
             val minute = prefs.getInt("reminder_minute", 0)
             if (isEnabled) {
@@ -231,43 +219,11 @@ class CommuteReminderReceiver : BroadcastReceiver() {
             val isTest = intent.getBooleanExtra("is_test", false)
 
             if (!isTest) {
-                // Edge Case EC-W1: If today is a non-working day (week off), suppress popup & notification!
-                if (!isTodayWorkingDay(context)) {
-                    Log.d(TAG, "Today is a scheduled week off (non-working day)! Suppressing overlay popup & reminder notification.")
-                    // Reschedule for tomorrow's configured time
-                    val hour = prefs.getInt("reminder_hour", 21)
-                    val minute = prefs.getInt("reminder_minute", 0)
-                    val isEnabled = prefs.getBoolean("reminder_enabled", true)
-                    if (isEnabled) {
-                        scheduleAlarm(context, hour, minute)
-                    }
-                    return
-                }
-
-                // Edge Case EC-A1: If today's commute is ALREADY logged, suppress popup & notification!
-                val todayStr = getTodayDateString()
-                if (isDateLogged(context, todayStr)) {
-                    Log.d(TAG, "Commute for today ($todayStr) has already been recorded! Suppressing overlay popup & notification.")
-                    // Reschedule for tomorrow's configured time
-                    val hour = prefs.getInt("reminder_hour", 21)
-                    val minute = prefs.getInt("reminder_minute", 0)
-                    val isEnabled = prefs.getBoolean("reminder_enabled", true)
-                    if (isEnabled) {
-                        scheduleAlarm(context, hour, minute)
-                    }
-                    return
-                }
+                if (!prefs.getBoolean("reminder_enabled", false)) return
+                scheduleAlarm(context, prefs.getInt("reminder_hour", 21), prefs.getInt("reminder_minute", 0))
+                if (!isTodayWorkingDay(context) || isDateLogged(context, getTodayDateString())) return
             }
 
-            // 1. Acquire temporary wake lock to ensure CPU is active
-            val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            val wakeLock = powerManager?.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                "RideLedger:CommuteWakeLock"
-            )
-            wakeLock?.acquire(5000L)
-
-            // 2. If Display Over Other Apps (SYSTEM_ALERT_WINDOW) is granted, pop up the app directly!
             val canDrawOverlays = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 Settings.canDrawOverlays(context)
             } else {
@@ -280,7 +236,7 @@ class CommuteReminderReceiver : BroadcastReceiver() {
                 try {
                     val popupIntent = Intent(context, MainActivity::class.java).apply {
                         this.action = Intent.ACTION_VIEW
-                        this.data = Uri.parse("RideLedger://quick-log")
+                        this.data = Uri.parse("${BuildConfig.RIDELEDGER_SCHEME}://quick-log")
                         this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                                 Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -294,18 +250,7 @@ class CommuteReminderReceiver : BroadcastReceiver() {
                 }
             }
 
-            // 3. Always show High-Priority Notification with FullScreenIntent companion
             showNotification(context)
-
-            // 4. Reschedule next day's alarm if this is a recurring daily alarm
-            if (!isTest) {
-                val hour = prefs.getInt("reminder_hour", 21)
-                val minute = prefs.getInt("reminder_minute", 0)
-                val isEnabled = prefs.getBoolean("reminder_enabled", true)
-                if (isEnabled) {
-                    scheduleAlarm(context, hour, minute)
-                }
-            }
         }
     }
 
@@ -323,7 +268,6 @@ class CommuteReminderReceiver : BroadcastReceiver() {
                 enableLights(true)
                 enableVibration(true)
                 setShowBadge(true)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             notificationManager.createNotificationChannel(channel)
         }
@@ -337,7 +281,7 @@ class CommuteReminderReceiver : BroadcastReceiver() {
         // Tap action: opens Quick Log
         val quickLogIntent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
-            data = Uri.parse("RideLedger://quick-log")
+            data = Uri.parse("${BuildConfig.RIDELEDGER_SCHEME}://quick-log")
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("route", "/quick-log")
         }
@@ -354,11 +298,10 @@ class CommuteReminderReceiver : BroadcastReceiver() {
             .setContentTitle("How was your commute today? 🚗")
             .setContentText("Tap to record your ride in 5 seconds.")
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setContentIntent(quickLogPendingIntent)
-            .setFullScreenIntent(quickLogPendingIntent, true)
             .addAction(
                 android.R.drawable.ic_menu_edit,
                 "Log Commute",

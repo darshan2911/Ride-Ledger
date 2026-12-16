@@ -1,6 +1,7 @@
 import type { AppSettings } from './types';
 import * as SQLite from 'expo-sqlite';
 import { getTodayDateString } from '@/lib/currency';
+import { OverlayManager } from '@/lib/overlay';
 import { SCHEMA_STATEMENTS } from './schema';
 
 let dbInstance: SQLite.SQLiteDatabase | null = null;
@@ -9,88 +10,58 @@ let isInitialized = false;
 export const DB_NAME = 'rideledger.db';
 
 export function getDatabase(): SQLite.SQLiteDatabase {
-  if (!dbInstance) {
-    dbInstance = SQLite.openDatabaseSync(DB_NAME);
-    try {
-      dbInstance.execSync('PRAGMA foreign_keys = ON;');
-    }
-    catch (e) {
-      console.warn('Failed to enable foreign keys:', e);
-    }
-  }
-  if (!isInitialized) {
-    initDatabase();
-  }
-  return dbInstance;
+  return dbInstance && isInitialized ? dbInstance : initDatabase();
 }
 
 export function initDatabase(): SQLite.SQLiteDatabase {
-  if (!dbInstance) {
-    dbInstance = SQLite.openDatabaseSync(DB_NAME);
-    try {
-      dbInstance.execSync('PRAGMA foreign_keys = ON;');
-    }
-    catch (e) {
-      console.warn('Failed to enable foreign keys:', e);
-    }
-  }
-  const db = dbInstance;
+  const db = dbInstance ??= SQLite.openDatabaseSync(DB_NAME);
   if (isInitialized)
     return db;
 
-  // Run schema creation
-  for (const statement of SCHEMA_STATEMENTS) {
-    try {
+  db.execSync('PRAGMA foreign_keys = ON;');
+  db.withTransactionSync(() => {
+    for (const statement of SCHEMA_STATEMENTS)
       db.execSync(statement);
-    }
-    catch (error) {
-      console.error('Error executing schema statement:', statement, error);
-      throw error;
-    }
-  }
-  isInitialized = true;
 
-  // Ensure default app settings exist
-  const existingSettings = db.getFirstSync<AppSettings>(
-    'SELECT * FROM app_settings WHERE id = ?',
-    ['default'],
-  );
+    const columns = db.getAllSync<{ name: string }>('PRAGMA table_info(app_settings)');
+    if (!columns.some(column => column.name === 'tracking_start_date'))
+      db.execSync('ALTER TABLE app_settings ADD COLUMN tracking_start_date TEXT');
 
-  if (!existingSettings) {
-    const todayDate = getTodayDateString();
-    db.runSync(
-      `INSERT INTO app_settings (
-        id, reminder_enabled, reminder_hour, reminder_minute,
-        secondary_reminder_enabled, secondary_reminder_hour, secondary_reminder_minute,
-        default_owner_id, theme, currency, currency_symbol, working_days, tracking_start_date
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        'default',
-        1, // reminder_enabled
-        21, // 9:00 PM
-        0,
-        0, // secondary disabled by default
-        22, // 10:00 PM
-        0,
-        null,
-        'system',
-        'INR',
-        '₹',
-        '1,2,3,4,5', // Mon - Fri
-        todayDate,
-      ],
+    // Ensure default app settings exist
+    const existingSettings = db.getFirstSync<AppSettings>(
+      'SELECT * FROM app_settings WHERE id = ?',
+      ['default'],
     );
-  }
 
-  // Safe migration: Add tracking_start_date to app_settings if upgrading
-  try {
-    db.runSync('ALTER TABLE app_settings ADD COLUMN tracking_start_date TEXT');
-    const todayDate = getTodayDateString();
-    db.runSync('UPDATE app_settings SET tracking_start_date = ? WHERE tracking_start_date IS NULL', [todayDate]);
-  }
-  catch {
-    // Column already exists
-  }
+    if (!existingSettings) {
+      const todayDate = getTodayDateString();
+      db.runSync(
+        `INSERT INTO app_settings (
+          id, reminder_enabled, reminder_hour, reminder_minute,
+          secondary_reminder_enabled, secondary_reminder_hour, secondary_reminder_minute,
+          default_owner_id, theme, currency, currency_symbol, working_days, tracking_start_date
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          'default',
+          0, // Reminders are enabled by the user after granting permission
+          21, // 9:00 PM
+          0,
+          0, // secondary disabled by default
+          22, // 10:00 PM
+          0,
+          null,
+          'system',
+          'INR',
+          '₹',
+          '1,2,3,4,5', // Mon - Fri
+          todayDate,
+        ],
+      );
+    }
+
+    db.runSync('UPDATE app_settings SET tracking_start_date = ? WHERE tracking_start_date IS NULL', [getTodayDateString()]);
+  });
+  isInitialized = true;
 
   return db;
 }
@@ -106,10 +77,15 @@ export function resetToFactoryCleanSlate() {
     db.runSync('DELETE FROM carpool_owners');
     db.runSync('DELETE FROM audit_logs');
     db.runSync(
-      'UPDATE app_settings SET default_owner_id = NULL, tracking_start_date = ? WHERE id = "default"',
+      `UPDATE app_settings SET default_owner_id = NULL, tracking_start_date = ?,
+        reminder_enabled = 0, reminder_hour = 21, reminder_minute = 0,
+        secondary_reminder_enabled = 0, secondary_reminder_hour = 22, secondary_reminder_minute = 0,
+        theme = 'system', currency = 'INR', currency_symbol = '₹', working_days = '1,2,3,4,5'
+        WHERE id = 'default'`,
       [todayDate],
     );
   });
+  void OverlayManager.markTodayLogged(todayDate, false);
 }
 
 export function recordAuditLog(

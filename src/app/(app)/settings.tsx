@@ -24,25 +24,25 @@ import { useEffect, useState } from 'react';
 import {
   Alert,
   AppState,
-  ScrollView,
+  Platform,
   Switch,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { showMessage } from 'react-native-flash-message';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ChoiceChip } from '@/components/ui/choice-chip';
 
-import { FocusAwareStatusBar } from '@/components/ui/focus-aware-status-bar';
+import { Screen, ScreenHeader, ScreenScroll } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
-import { BackupRepo, CommutesRepo, resetToFactoryCleanSlate } from '@/db';
+import { BackupRepo, CommutesRepo, resetToFactoryCleanSlate, SettingsRepo } from '@/db';
+import { getTodayDateString } from '@/lib/currency';
 import { useSettings } from '@/lib/hooks/use-rideledger';
 import { useSelectedTheme } from '@/lib/hooks/use-selected-theme';
 import { translate } from '@/lib/i18n';
 import {
-  cancelAllCommuteReminders,
   requestNotificationPermissions,
-  scheduleDailyReminder,
+  syncCommuteReminders,
   triggerImmediateTestNotification,
 } from '@/lib/notifications';
 import { OverlayManager } from '@/lib/overlay';
@@ -76,22 +76,24 @@ function getWorkingDaysSummary(days: number[]): string {
 
 export default function SettingsScreen() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const { settings, update: updateSettings } = useSettings();
   const triggerRefresh = useRideLedgerStore(s => s.triggerRefresh);
   const { selectedTheme, setSelectedTheme } = useSelectedTheme();
 
-  const [reminderEnabled, setReminderEnabled] = useState(settings.reminder_enabled);
-  const [reminderHourStr, setReminderHourStr] = useState(String(settings.reminder_hour));
-  const [reminderMinuteStr, setReminderMinuteStr] = useState(
-    String(settings.reminder_minute).padStart(2, '0'),
-  );
+  const [hourDraft, setReminderHourStr] = useState<string>();
+  const [minuteDraft, setReminderMinuteStr] = useState<string>();
+  const [reminderBusy, setReminderBusy] = useState(false);
+  const reminderHourStr = hourDraft ?? String(settings.reminder_hour).padStart(2, '0');
+  const reminderMinuteStr = minuteDraft ?? String(settings.reminder_minute).padStart(2, '0');
+  const { reminder_enabled: reminderEnabled } = settings;
   const [canDrawOverlays, setCanDrawOverlays] = useState(false);
+  const [canScheduleExact, setCanScheduleExact] = useState(false);
   const [isTestingOverlay, setIsTestingOverlay] = useState(false);
 
   const checkOverlayPermission = async () => {
-    const granted = await OverlayManager.canDrawOverlays();
-    setCanDrawOverlays(granted);
+    const status = await OverlayManager.getAlarmStatus();
+    setCanDrawOverlays(status.canDrawOverlays);
+    setCanScheduleExact(status.canScheduleExactAlarms);
   };
 
   useEffect(() => {
@@ -106,68 +108,55 @@ export default function SettingsScreen() {
     return () => sub.remove();
   }, []);
 
-  const handleToggleReminder = async (enabled: boolean) => {
-    setReminderEnabled(enabled);
-    updateSettings({ reminder_enabled: enabled });
-
-    if (enabled) {
-      const granted = await requestNotificationPermissions();
-      if (!granted) {
-        showMessage({
-          message: 'Notification Permission Denied',
-          description: 'Please enable notifications in Android Settings for daily reminders.',
-          type: 'warning',
-        });
-        setReminderEnabled(false);
-        updateSettings({ reminder_enabled: false });
-        return;
-      }
-
-      const h = Number(reminderHourStr) || 21;
-      const m = Number(reminderMinuteStr) || 0;
-      await scheduleDailyReminder(h, m);
-      await OverlayManager.scheduleDailyAlarm(h, m);
-      showMessage({
-        message: 'Daily Reminders & Overlay Armed! 🔔',
-        description: `Set for ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`,
-        type: 'success',
-      });
+  const changeReminderSettings = async (changes: Partial<typeof settings>) => {
+    setReminderBusy(true);
+    try {
+      await syncCommuteReminders({ ...settings, ...changes });
+      updateSettings(changes);
+      return true;
     }
-    else {
-      await cancelAllCommuteReminders();
-      await OverlayManager.cancelDailyAlarm();
-      showMessage({
-        message: 'Reminders Disabled',
-        type: 'info',
-      });
+    catch (error) {
+      Alert.alert('Could not update reminders', error instanceof Error ? error.message : 'Please try again.');
+      return false;
+    }
+    finally {
+      setReminderBusy(false);
     }
   };
 
-  const handleSaveReminderTime = async () => {
-    const h = Number.parseInt(reminderHourStr, 10);
-    const m = Number.parseInt(reminderMinuteStr, 10);
-
-    if (Number.isNaN(h) || h < 0 || h > 23 || Number.isNaN(m) || m < 0 || m > 59) {
-      showMessage({
-        message: 'Invalid Time',
-        description: 'Hour must be 0-23 and minute 0-59 (24-hour format).',
-        type: 'warning',
-      });
-      return;
+  const handleToggleReminder = async (enabled: boolean) => {
+    if (enabled) {
+      setReminderBusy(true);
+      try {
+        if (!await requestNotificationPermissions()) {
+          Alert.alert('Notifications are off', 'Allow RideLedger notifications in system settings to enable reminders.');
+          return;
+        }
+      }
+      catch {
+        Alert.alert('Could not enable notifications', 'Please try again.');
+        return;
+      }
+      finally {
+        setReminderBusy(false);
+      }
     }
 
-    updateSettings({ reminder_hour: h, reminder_minute: m });
+    if (await changeReminderSettings({ reminder_enabled: enabled }))
+      showMessage({ message: enabled ? 'Commute reminders enabled' : 'Commute reminders disabled', type: 'success' });
+  };
 
-    if (reminderEnabled) {
-      await scheduleDailyReminder(h, m);
-      await OverlayManager.scheduleDailyAlarm(h, m);
-      showMessage({
-        message: 'Reminder Time Updated! ⏰',
-        description: `Reminder will trigger daily at ${String(h).padStart(2, '0')}:${String(
-          m,
-        ).padStart(2, '0')}`,
-        type: 'success',
-      });
+  const handleSaveReminderTime = async () => {
+    const h = Number(reminderHourStr);
+    const m = Number(reminderMinuteStr);
+    if (!/^\d{1,2}$/.test(reminderHourStr) || h > 23 || !/^\d{1,2}$/.test(reminderMinuteStr) || m > 59) {
+      Alert.alert('Check reminder time', 'Enter an hour from 00 to 23 and minutes from 00 to 59.');
+      return;
+    }
+    if (await changeReminderSettings({ reminder_hour: h, reminder_minute: m })) {
+      setReminderHourStr(undefined);
+      setReminderMinuteStr(undefined);
+      showMessage({ message: 'Reminder time saved', type: 'success' });
     }
   };
 
@@ -187,8 +176,8 @@ export default function SettingsScreen() {
     else {
       nextDays = [...settings.working_days, dayId].sort((a, b) => a - b);
     }
-    updateSettings({ working_days: nextDays });
-    await OverlayManager.setWorkingDays(nextDays);
+    if (!await changeReminderSettings({ working_days: nextDays }))
+      return;
     showMessage({
       message: 'Commute Schedule Updated',
       description: `${nextDays.length} working days active. Week offs will not trigger alerts.`,
@@ -197,8 +186,8 @@ export default function SettingsScreen() {
   };
 
   const handleApplyPreset = async (presetDays: number[]) => {
-    updateSettings({ working_days: presetDays });
-    await OverlayManager.setWorkingDays(presetDays);
+    if (!await changeReminderSettings({ working_days: presetDays }))
+      return;
     showMessage({
       message: 'Commute Schedule Updated',
       description: `${presetDays.length} working days active.`,
@@ -207,7 +196,8 @@ export default function SettingsScreen() {
   };
 
   const handleRequestOverlay = async () => {
-    await OverlayManager.openOverlaySettings();
+    if (!await OverlayManager.openOverlaySettings())
+      Alert.alert('Could not open overlay settings');
   };
 
   const handleTestOverlay = async () => {
@@ -223,9 +213,15 @@ export default function SettingsScreen() {
       return;
     }
 
+    if (!canScheduleExact) {
+      await handleRequestExactAlarm();
+      return;
+    }
+
     setIsTestingOverlay(true);
     try {
-      await OverlayManager.triggerTestAlarm(5);
+      if (!await OverlayManager.triggerTestAlarm(5))
+        throw new Error('Android could not schedule the overlay test.');
       showMessage({
         message: 'Overlay Pop-up Triggered (5s) 🚀',
         description: 'Switch to your home screen or another app now! RideLedger will pop up directly over it in 5s.',
@@ -241,6 +237,11 @@ export default function SettingsScreen() {
     }
   };
 
+  const handleRequestExactAlarm = async () => {
+    if (!await OverlayManager.openExactAlarmSettings())
+      Alert.alert('Could not open alarm settings');
+  };
+
   const handleTestNotification = async () => {
     try {
       const granted = await requestNotificationPermissions();
@@ -254,7 +255,7 @@ export default function SettingsScreen() {
       await triggerImmediateTestNotification();
       showMessage({
         message: 'Test Notification Dispatched 🔔',
-        description: 'Look at your Android notification shade to test quick logging action.',
+        description: 'Open the notification to test Quick Log.',
         type: 'success',
       });
     }
@@ -323,7 +324,10 @@ export default function SettingsScreen() {
       if (result.canceled || !result.assets || result.assets.length === 0)
         return;
 
-      const fileUri = result.assets[0].uri;
+      const asset = result.assets[0];
+      if (asset.size !== undefined && asset.size > 25 * 1024 * 1024)
+        throw new Error('Choose a backup under 25 MB.');
+      const fileUri = asset.uri;
       const fileContent = await FileSystem.readAsStringAsync(fileUri, {
         encoding: FileSystem.EncodingType.UTF8,
       });
@@ -341,6 +345,14 @@ export default function SettingsScreen() {
             onPress: () => {
               const res = BackupRepo.importDatabaseFromJson(parsed);
               if (res.success) {
+                const restored = SettingsRepo.getSettings();
+                setReminderHourStr(undefined);
+                setReminderMinuteStr(undefined);
+                setSelectedTheme(restored.theme);
+                const today = getTodayDateString();
+                void OverlayManager.markTodayLogged(today, CommutesRepo.getCommuteByDate(today) !== null)
+                  .then(() => syncCommuteReminders(restored))
+                  .catch(() => Alert.alert('Backup restored', 'Open Settings to check the reminder schedule.'));
                 triggerRefresh();
                 showMessage({
                   message: 'Backup Restored Successfully!',
@@ -394,6 +406,11 @@ export default function SettingsScreen() {
           style: 'destructive',
           onPress: () => {
             resetToFactoryCleanSlate();
+            setReminderHourStr(undefined);
+            setReminderMinuteStr(undefined);
+            setSelectedTheme('system');
+            void syncCommuteReminders(SettingsRepo.getSettings())
+              .catch(() => Alert.alert('Data cleared', 'Open Settings to check the reminder schedule.'));
             triggerRefresh();
             showMessage({
               message: 'App Wiped to Clean Slate! ✨',
@@ -407,23 +424,11 @@ export default function SettingsScreen() {
   };
 
   return (
-    <View
-      style={{ paddingTop: insets.top }}
-      className="flex-1 bg-neutral-50 dark:bg-neutral-950"
-    >
-      <FocusAwareStatusBar />
+    <Screen underTabs>
 
-      {/* Header */}
-      <View className="border-b border-neutral-200 bg-white px-5 py-4 dark:border-neutral-800 dark:bg-neutral-900">
-        <Text className="text-2xl font-black tracking-tight text-neutral-900 dark:text-white">
-          Settings
-        </Text>
-        <Text className="text-xs text-neutral-500">
-          Daily reminders, backup, carpool drivers & appearance
-        </Text>
-      </View>
+      <ScreenHeader title="Settings" />
 
-      <ScrollView className="flex-1 px-5 py-4" showsVerticalScrollIndicator={false}>
+      <ScreenScroll>
         {/* Daily Commute Reminder Config */}
         <View className="mb-5 rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
           <View className="flex-row items-center justify-between gap-3">
@@ -436,13 +441,15 @@ export default function SettingsScreen() {
                   Daily Commute Reminder
                 </Text>
                 <Text className="text-xs text-neutral-500">
-                  Reliable Android background check-in
+                  On your selected workdays
                 </Text>
               </View>
             </View>
 
             <Switch
               value={reminderEnabled}
+              disabled={reminderBusy || Platform.OS === 'web'}
+              accessibilityLabel="Commute reminders"
               onValueChange={handleToggleReminder}
               trackColor={{ false: '#e4e4e7', true: '#FF6C00' }}
             />
@@ -454,11 +461,12 @@ export default function SettingsScreen() {
                 Preferred Reminder Time (24h format)
               </Text>
 
-              <View className="flex-row items-center gap-2">
+              <View className="flex-row flex-wrap items-center gap-2">
                 <View className="flex-row items-center rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 dark:border-neutral-700 dark:bg-neutral-800">
                   <TextInput
                     value={reminderHourStr}
                     onChangeText={setReminderHourStr}
+                    accessibilityLabel="Reminder hour"
                     keyboardType="number-pad"
                     maxLength={2}
                     placeholder="21"
@@ -469,6 +477,7 @@ export default function SettingsScreen() {
                   <TextInput
                     value={reminderMinuteStr}
                     onChangeText={setReminderMinuteStr}
+                    accessibilityLabel="Reminder minute"
                     keyboardType="number-pad"
                     maxLength={2}
                     placeholder="00"
@@ -479,6 +488,7 @@ export default function SettingsScreen() {
 
                 <TouchableOpacity
                   onPress={handleSaveReminderTime}
+                  disabled={reminderBusy}
                   className="rounded-xl bg-primary-600 px-3.5 py-2.5 active:bg-primary-700"
                 >
                   <Text className="text-xs font-bold text-white">Save Time</Text>
@@ -517,66 +527,32 @@ export default function SettingsScreen() {
             </View>
           </View>
 
-          {/* Quick Presets */}
-          <View className="mt-4 flex-row gap-2">
+          <View className="mt-4 flex-row flex-wrap gap-2">
             {[
-              { id: 'mon_fri', label: 'Mon – Fri (5d)', days: [1, 2, 3, 4, 5] },
-              { id: 'mon_sat', label: 'Mon – Sat (6d)', days: [1, 2, 3, 4, 5, 6] },
-              { id: 'all_7', label: 'All 7 Days', days: [1, 2, 3, 4, 5, 6, 7] },
-            ].map((preset) => {
-              const isActive
-                = settings.working_days.length === preset.days.length
-                  && preset.days.every(d => settings.working_days.includes(d));
-              return (
-                <TouchableOpacity
-                  key={preset.id}
-                  onPress={() => handleApplyPreset(preset.days)}
-                  className={`flex-1 items-center justify-center rounded-xl border py-2 ${
-                    isActive
-                      ? 'border-primary-600 bg-primary-50 dark:border-primary-500 dark:bg-primary-950/60'
-                      : 'border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-800'
-                  }`}
-                >
-                  <Text
-                    className={`text-[11px] font-bold ${
-                      isActive
-                        ? 'text-primary-950 dark:text-primary-100'
-                        : 'text-neutral-700 dark:text-neutral-300'
-                    }`}
-                  >
-                    {preset.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+              { label: 'Mon – Fri', days: [1, 2, 3, 4, 5] },
+              { label: 'Mon – Sat', days: [1, 2, 3, 4, 5, 6] },
+              { label: 'Every day', days: [1, 2, 3, 4, 5, 6, 7] },
+            ].map(({ label, days }) => (
+              <ChoiceChip
+                key={label}
+                label={label}
+                onPress={() => handleApplyPreset(days)}
+                disabled={reminderBusy}
+                selected={settings.working_days.length === days.length && days.every(day => settings.working_days.includes(day))}
+              />
+            ))}
           </View>
-
-          {/* Individual Day Buttons */}
-          <View className="mt-3.5 flex-row gap-1.5">
-            {DAYS_OF_WEEK.map((day) => {
-              const isSelected = settings.working_days.includes(day.id);
-              return (
-                <TouchableOpacity
-                  key={day.id}
-                  onPress={() => handleToggleWorkingDay(day.id)}
-                  className={`flex-1 items-center justify-center rounded-xl border py-2.5 ${
-                    isSelected
-                      ? 'border-primary-600 bg-primary-600 dark:border-primary-500 dark:bg-primary-500'
-                      : 'border-neutral-200 bg-neutral-100 dark:border-neutral-800 dark:bg-neutral-800'
-                  }`}
-                >
-                  <Text
-                    className={`text-xs font-bold ${
-                      isSelected ? 'text-white' : 'text-neutral-500 dark:text-neutral-400'
-                    }`}
-                  >
-                    {day.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+          <View className="mt-3 flex-row flex-wrap gap-2">
+            {DAYS_OF_WEEK.map(day => (
+              <ChoiceChip
+                key={day.id}
+                label={day.label}
+                selected={settings.working_days.includes(day.id)}
+                disabled={reminderBusy}
+                onPress={() => handleToggleWorkingDay(day.id)}
+              />
+            ))}
           </View>
-
           {/* Schedule Summary & Guarantee */}
           <View className="mt-4 rounded-2xl bg-neutral-50 p-3.5 dark:bg-neutral-800/60">
             <Text className="text-xs font-bold text-neutral-800 dark:text-neutral-200">
@@ -590,78 +566,87 @@ export default function SettingsScreen() {
           </View>
         </View>
 
-        {/* Display Over Other Apps (Overlay Pop-up) */}
-        <View className="mb-5 rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
-          <View className="flex-row items-center justify-between">
-            <View className="mr-2 flex-1 flex-row items-center">
-              <View className="rounded-xl bg-purple-50 p-2 dark:bg-purple-950/40">
-                <Layers size={20} color="#9333ea" />
-              </View>
-              <View className="ml-3 flex-1">
-                <Text className="text-sm font-bold text-neutral-900 dark:text-white">
-                  Display Over Other Apps
-                </Text>
-                <Text className="text-xs text-neutral-500">
-                  Pops up Quick Log directly over any screen
-                </Text>
-              </View>
-            </View>
-
-            {/* Permission Status Pill */}
-            <View
-              className={`flex-row items-center rounded-full px-2.5 py-1 ${
-                canDrawOverlays
-                  ? 'bg-emerald-50 dark:bg-emerald-950/40'
-                  : 'bg-amber-50 dark:bg-amber-950/40'
-              }`}
-            >
-              {canDrawOverlays ? (
-                <>
-                  <CheckCircle2 size={12} color="#10b981" />
-                  <Text className="ml-1 text-xs font-bold text-emerald-700 dark:text-emerald-300">
-                    Active
+        {Platform.OS === 'android' && (
+          <View className="mb-5 rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+            <View className="flex-row flex-wrap items-center justify-between gap-2">
+              <View className="mr-2 flex-1 flex-row items-center">
+                <View className="rounded-xl bg-purple-50 p-2 dark:bg-purple-950/40">
+                  <Layers size={20} color="#9333ea" />
+                </View>
+                <View className="ml-3 flex-1">
+                  <Text className="text-sm font-bold text-neutral-900 dark:text-white">
+                    Display Over Other Apps
                   </Text>
-                </>
-              ) : (
-                <>
-                  <AlertCircle size={12} color="#f59e0b" />
-                  <Text className="ml-1 text-xs font-bold text-amber-700 dark:text-amber-300">
-                    Permission Needed
+                  <Text className="text-xs text-neutral-500">
+                    Pops up Quick Log directly over any screen
                   </Text>
-                </>
-              )}
-            </View>
-          </View>
+                </View>
+              </View>
 
-          <Text className="mt-3 text-xs/relaxed text-neutral-600 dark:text-neutral-400">
-            Allows RideLedger to automatically pop up the Quick Log interface directly over whatever app you are using when your commute reminder fires.
-          </Text>
-
-          <View className="mt-4 gap-2.5">
-            {!canDrawOverlays && (
-              <TouchableOpacity
-                onPress={handleRequestOverlay}
-                className="flex-row items-center justify-center rounded-2xl bg-purple-600 py-3 active:bg-purple-700"
+              {/* Permission Status Pill */}
+              <View
+                className={`flex-row items-center rounded-full px-2.5 py-1 ${
+                  canDrawOverlays
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40'
+                    : 'bg-amber-50 dark:bg-amber-950/40'
+                }`}
               >
-                <ExternalLink size={16} color="#ffffff" />
-                <Text className="ml-2 text-xs font-bold text-white">
-                  Grant "Display Over Other Apps" Permission
+                {canDrawOverlays ? (
+                  <>
+                    <CheckCircle2 size={12} color="#10b981" />
+                    <Text className="ml-1 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                      Active
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    <AlertCircle size={12} color="#f59e0b" />
+                    <Text className="ml-1 text-xs font-bold text-amber-700 dark:text-amber-300">
+                      Permission Needed
+                    </Text>
+                  </>
+                )}
+              </View>
+            </View>
+
+            <Text className="mt-3 text-xs/relaxed text-neutral-600 dark:text-neutral-400">
+              Allows RideLedger to automatically pop up the Quick Log interface directly over whatever app you are using when your commute reminder fires.
+            </Text>
+
+            {!canScheduleExact && (
+              <TouchableOpacity onPress={handleRequestExactAlarm} accessibilityRole="button" className="mt-3 min-h-11 justify-center">
+                <Text className="text-sm font-semibold text-purple-700 dark:text-purple-300">
+                  Allow exact alarms for on-time reminders
                 </Text>
               </TouchableOpacity>
             )}
 
-            <TouchableOpacity
-              onPress={handleTestOverlay}
-              disabled={isTestingOverlay}
-              className="flex-row items-center justify-center rounded-2xl border border-purple-200 bg-purple-50 py-3 active:bg-purple-100 dark:border-purple-800 dark:bg-purple-950/30"
-            >
-              <Sparkles size={16} color="#9333ea" />
-              <Text className="ml-2 text-xs font-bold text-purple-700 dark:text-purple-300">
-                {isTestingOverlay ? 'Triggering...' : 'Test Overlay Pop-up (5s Delay)'}
-              </Text>
-            </TouchableOpacity>
+            <View className="mt-4 gap-2.5">
+              {!canDrawOverlays && (
+                <TouchableOpacity
+                  onPress={handleRequestOverlay}
+                  className="flex-row items-center justify-center rounded-2xl bg-purple-600 py-3 active:bg-purple-700"
+                >
+                  <ExternalLink size={16} color="#ffffff" />
+                  <Text className="ml-2 text-xs font-bold text-white">
+                    Grant "Display Over Other Apps" Permission
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              <TouchableOpacity
+                onPress={handleTestOverlay}
+                disabled={isTestingOverlay}
+                className="flex-row items-center justify-center rounded-2xl border border-purple-200 bg-purple-50 py-3 active:bg-purple-100 dark:border-purple-800 dark:bg-purple-950/30"
+              >
+                <Sparkles size={16} color="#9333ea" />
+                <Text className="ml-2 text-xs font-bold text-purple-700 dark:text-purple-300">
+                  {isTestingOverlay ? 'Triggering...' : 'Test Overlay Pop-up (5s Delay)'}
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
-        </View>
+        )}
 
         {/* Carpool Drivers Section */}
         <View className="mb-5 rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
@@ -682,7 +667,7 @@ export default function SettingsScreen() {
 
             <TouchableOpacity
               onPress={() => router.push('/owners')}
-              className="shrink-0 rounded-xl bg-neutral-100 px-3.5 py-2 dark:bg-neutral-800"
+              className="min-h-12 shrink-0 justify-center rounded-xl bg-neutral-100 px-3.5 py-2 dark:bg-neutral-800"
             >
               <Text className="text-xs font-bold text-primary-600 dark:text-primary-400">Manage</Text>
             </TouchableOpacity>
@@ -798,40 +783,26 @@ export default function SettingsScreen() {
             Appearance
           </Text>
 
-          <View className="flex-row gap-2.5">
-            {[
-              { id: 'system' as const, label: 'System' },
-              { id: 'light' as const, label: 'Light' },
-              { id: 'dark' as const, label: 'Dark' },
-            ].map(({ id, label }) => {
-              const isSelected = selectedTheme === id;
-              return (
-                <TouchableOpacity
-                  key={id}
-                  onPress={() => setSelectedTheme(id)}
-                  className={`flex-1 items-center justify-center rounded-xl border py-2.5 ${
-                    isSelected
-                      ? 'border-primary-600 bg-primary-50 dark:border-primary-500 dark:bg-primary-950/60'
-                      : 'border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-800'
-                  }`}
-                >
-                  <Text
-                    className={`text-xs ${
-                      isSelected
-                        ? 'font-bold text-primary-950 dark:text-primary-100'
-                        : 'font-medium text-neutral-700 dark:text-neutral-300'
-                    }`}
-                  >
-                    {label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+          <View className="flex-row flex-wrap gap-2">
+            {([
+              { id: 'system', label: 'System' },
+              { id: 'light', label: 'Light' },
+              { id: 'dark', label: 'Dark' },
+            ] as const).map(({ id, label }) => (
+              <ChoiceChip
+                key={id}
+                label={label}
+                selected={selectedTheme === id}
+                onPress={() => {
+                  setSelectedTheme(id);
+                  updateSettings({ theme: id });
+                }}
+              />
+            ))}
           </View>
         </View>
 
-        <View className="h-20" />
-      </ScrollView>
-    </View>
+      </ScreenScroll>
+    </Screen>
   );
 }

@@ -33,7 +33,9 @@ jobs:
         uses: ./.github/actions/setup-node-pnpm-install
 
       - name: 🏃‍♂️ Run Tests
-        run: pnpm run test:ci
+        run: |
+          pnpm run test:ci
+          pnpm run test:ledger
 
       - name: Jest Coverage Comment
         uses: MishaKav/jest-coverage-comment@main

@@ -79,7 +79,7 @@ export function Modal({ ref, snapPoints: _snapPoints = ['60%'] as (string | numb
   const renderHandleComponent = React.useCallback(
     () => (
       <>
-        <View className="mt-2 mb-8 h-1 w-12 self-center rounded-lg bg-gray-400 dark:bg-gray-700" />
+        <View className="mt-2 mb-1 h-1 w-12 self-center rounded-lg bg-gray-400 dark:bg-gray-700" />
         <ModalHeader title={title} dismiss={modal.dismiss} />
       </>
     ),
@@ -146,36 +146,30 @@ function getDetachedProps(detached: boolean) {
  * ModalHeader
  */
 
-const ModalHeader = React.memo(({ title, dismiss }: ModalHeaderProps) => {
-  return (
-    <>
+const ModalHeader = React.memo(({ title, dismiss }: ModalHeaderProps) => (
+  <View className="min-h-12 flex-row items-center px-3">
+    <View className="mr-2 flex-1">
       {title && (
-        <View className="flex-row px-2 py-4">
-          <View className="size-6" />
-          <View className="flex-1">
-            <Text className="text-center text-[16px] font-bold text-[#26313D] dark:text-white">
-              {title}
-            </Text>
-          </View>
-        </View>
+        <Text accessibilityRole="header" className="text-lg font-bold text-neutral-900 dark:text-white">
+          {title}
+        </Text>
       )}
-      <CloseButton close={dismiss} />
-    </>
-  );
-});
+    </View>
+    <CloseButton close={dismiss} />
+  </View>
+));
 
 function CloseButton({ close }: { close: () => void }) {
   return (
     <Pressable
       onPress={close}
-      className="absolute top-3 right-3 size-6 items-center justify-center"
-      hitSlop={{ top: 20, bottom: 20, left: 20, right: 20 }}
+      className="size-12 shrink-0 items-center justify-center rounded-xl active:bg-neutral-100 dark:active:bg-neutral-800"
       accessibilityLabel="close modal"
       accessibilityRole="button"
       accessibilityHint="closes the modal"
     >
       <Svg
-        className="fill-neutral-300 dark:fill-white"
+        className="fill-neutral-600 dark:fill-white"
         width={24}
         height={24}
         fill="none"

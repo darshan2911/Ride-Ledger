@@ -1,0 +1,10 @@
+appId: ${APP_ID}
+---
+- launchApp:
+    clearState: true
+- assertVisible: RideLedger
+- tapOn: 'Log (today’s commute|a commute)'
+- tapOn: Own Bike
+- tapOn: Save Commute
+- tapOn: History
+- assertVisible: Own Bike

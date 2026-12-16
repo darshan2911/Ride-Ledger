@@ -43,18 +43,17 @@ export function StatCard({ title, value, subtitle, icon, variant = 'default' }: 
 
   return (
     <View
-      className={`rounded-2xl border bg-white p-4 shadow-sm dark:bg-neutral-900 ${getBorderColor()}`}
+      className={`flex-1 rounded-2xl border bg-white p-3.5 shadow-sm dark:bg-neutral-900 ${getBorderColor()}`}
     >
       <View className="flex-row items-center justify-between gap-1.5">
         <Text
-          numberOfLines={1}
-          className="mr-1 flex-1 text-[11px] font-bold tracking-wide text-neutral-500 uppercase dark:text-neutral-400"
+          className="mr-2 flex-1 text-xs font-semibold text-neutral-600 dark:text-neutral-400"
         >
           {title}
         </Text>
         {icon && <View className="shrink-0 opacity-80">{icon}</View>}
       </View>
-      <Text className={`mt-2 text-2xl font-bold tracking-tight ${getValueColor()}`}>
+      <Text className={`mt-2 text-xl font-bold tracking-tight tabular-nums ${getValueColor()}`}>
         {value}
       </Text>
       {subtitle && (

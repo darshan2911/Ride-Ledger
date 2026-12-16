@@ -2,8 +2,17 @@ import type { LoginFormProps } from './login-form';
 
 import * as React from 'react';
 
-import { cleanup, screen, setup, waitFor } from '@/lib/test-utils';
+import { cleanup, fireEvent, screen, setup, waitFor } from '@/lib/test-utils';
 import { LoginForm } from './login-form';
+
+jest.mock('@tanstack/devtools-event-client', () => ({
+  EventClient: class {
+    emit() {}
+    on() {
+      return () => {};
+    }
+  },
+}));
 
 afterEach(cleanup);
 
@@ -33,7 +42,7 @@ describe('loginForm Form ', () => {
     const passwordInput = screen.getByTestId('password-input');
 
     await user.type(emailInput, 'yyyyy');
-    emailInput.props.onBlur(); // Manually trigger blur to set touched state
+    fireEvent(emailInput, 'blur');
     await user.type(passwordInput, 'test');
     await user.press(button);
 

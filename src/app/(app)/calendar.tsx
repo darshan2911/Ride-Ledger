@@ -9,14 +9,12 @@ import {
 import * as React from 'react';
 import { useMemo, useState } from 'react';
 import {
-  ScrollView,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CommuteBadge } from '@/components/ui/commute-badge';
-import { FocusAwareStatusBar } from '@/components/ui/focus-aware-status-bar';
+import { IconAction, Screen, ScreenHeader, ScreenScroll } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
 import { CommutesRepo } from '@/db';
 import { formatDateWithDay, formatPaise, getTodayDateString } from '@/lib/currency';
@@ -24,11 +22,10 @@ import { useCalendarRange, useSettings } from '@/lib/hooks/use-rideledger';
 
 export default function CalendarScreen() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const todayStr = getTodayDateString();
   const { settings } = useSettings();
 
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [currentDate, setCurrentDate] = useState(() => new Date());
   const [selectedDate, setSelectedDate] = useState(todayStr);
 
   const year = currentDate.getFullYear();
@@ -40,12 +37,14 @@ export default function CalendarScreen() {
   const calendarMap = useCalendarRange(startMonthStr, endMonthStr);
 
   // Month Navigation
-  const prevMonth = () => {
-    setCurrentDate(new Date(year, month - 1, 1));
+  const changeMonth = (offset: number) => {
+    const nextDate = new Date(year, month + offset, 1);
+    setCurrentDate(nextDate);
+    const nextMonth = `${nextDate.getFullYear()}-${String(nextDate.getMonth() + 1).padStart(2, '0')}`;
+    setSelectedDate(todayStr.startsWith(nextMonth) ? todayStr : `${nextMonth}-01`);
   };
-  const nextMonth = () => {
-    setCurrentDate(new Date(year, month + 1, 1));
-  };
+  const nextMonthAvailable = startMonthStr.slice(0, 7) < todayStr.slice(0, 7);
+  const isSelectedDateFuture = selectedDate > todayStr;
 
   const monthName = currentDate.toLocaleString('default', { month: 'long', year: 'numeric' });
 
@@ -59,9 +58,7 @@ export default function CalendarScreen() {
     return settings?.working_days || [1, 2, 3, 4, 5];
   }, [settings?.working_days]);
 
-  const selectedCommute = useMemo(() => {
-    return CommutesRepo.getCommuteByDate(selectedDate);
-  }, [selectedDate, calendarMap]);
+  const selectedCommute = calendarMap[selectedDate] ? CommutesRepo.getCommuteByDate(selectedDate) : null;
 
   const isSelectedDateWorkingDay = useMemo(() => {
     const parts = selectedDate.split('-');
@@ -74,51 +71,38 @@ export default function CalendarScreen() {
   }, [selectedDate, workingDaysList]);
 
   return (
-    <View
-      style={{ paddingTop: insets.top }}
-      className="flex-1 bg-neutral-50 dark:bg-neutral-950"
-    >
-      <FocusAwareStatusBar />
+    <Screen underTabs>
 
-      {/* Header */}
-      <View className="border-b border-neutral-200 bg-white px-5 py-4 dark:border-neutral-800 dark:bg-neutral-900">
-        <Text className="text-2xl font-black tracking-tight text-neutral-900 dark:text-white">
-          Commute Calendar
-        </Text>
-        <Text className="text-xs text-neutral-500">
-          Monthly visual commute schedule & status
-        </Text>
-
+      <ScreenHeader title="Commute Calendar" subtitle="Choose a day to review or log a commute.">
         {/* Month Navigator */}
         <View className="mt-3 flex-row items-center justify-between">
-          <TouchableOpacity
-            onPress={prevMonth}
-            className="rounded-full bg-neutral-100 p-2 dark:bg-neutral-800"
-          >
-            <ChevronLeft size={18} color="#71717a" />
-          </TouchableOpacity>
+          <IconAction
+            label="Previous month"
+            icon={<ChevronLeft size={20} color="#737373" />}
+            onPress={() => changeMonth(-1)}
+          />
 
-          <Text className="text-base font-bold text-neutral-900 dark:text-white">
+          <Text className="mx-2 flex-1 text-center text-base font-bold text-neutral-900 dark:text-white">
             {monthName}
           </Text>
 
-          <TouchableOpacity
-            onPress={nextMonth}
-            className="rounded-full bg-neutral-100 p-2 dark:bg-neutral-800"
-          >
-            <ChevronRight size={18} color="#71717a" />
-          </TouchableOpacity>
+          <IconAction
+            label="Next month"
+            icon={<ChevronRight size={20} color="#737373" />}
+            onPress={() => changeMonth(1)}
+            disabled={!nextMonthAvailable}
+          />
         </View>
-      </View>
+      </ScreenHeader>
 
-      <ScrollView className="flex-1 px-5 py-4" showsVerticalScrollIndicator={false}>
+      <ScreenScroll>
         {/* Calendar Grid Container */}
         <View className="rounded-3xl border border-neutral-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
           {/* Day of Week Headers */}
           <View className="mb-2 flex-row">
             {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => (
               <View key={day} className="flex-1 items-center py-1">
-                <Text className="text-[11px] font-bold text-neutral-400 uppercase">
+                <Text numberOfLines={1} maxFontSizeMultiplier={1.2} className="text-[11px] font-bold text-neutral-500 uppercase dark:text-neutral-300">
                   {day}
                 </Text>
               </View>
@@ -129,7 +113,7 @@ export default function CalendarScreen() {
           <View className="flex-row flex-wrap">
             {/* Empty slots before first day */}
             {Array.from({ length: startCol }).map((_, idx) => (
-              <View key={`empty-${idx}`} className="h-11 w-[14.28%] p-0.5" />
+              <View key={`empty-${idx}`} className="h-12 w-[14.28%] p-0.5" />
             ))}
 
             {/* Days in Month */}
@@ -143,7 +127,7 @@ export default function CalendarScreen() {
               const dayDate = new Date(year, month, dayNum);
               const dayOfWeek = dayDate.getDay() === 0 ? 7 : dayDate.getDay();
               const isWorkingDay = workingDaysList.includes(dayOfWeek);
-              const isPast = dayDate < new Date(`${todayStr}T00:00:00`);
+              const isMissed = isWorkingDay && dateStr < todayStr && dateStr >= (settings.tracking_start_date ?? todayStr);
 
               let dotColor = '';
               if (entry) {
@@ -154,15 +138,18 @@ export default function CalendarScreen() {
                 else if (entry.commute_type === 'leave')
                   dotColor = 'bg-neutral-400';
               }
-              else if (isWorkingDay && isPast) {
+              else if (isMissed) {
                 dotColor = 'bg-amber-500'; // Unlogged missed day
               }
 
               return (
-                <View key={dateStr} className="h-11 w-[14.28%] items-center justify-center p-0.5">
+                <View key={dateStr} className="h-12 w-[14.28%] items-center justify-center p-0.5">
                   <TouchableOpacity
                     onPress={() => setSelectedDate(dateStr)}
-                    className={`size-9 items-center justify-center rounded-xl ${
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected }}
+                    accessibilityLabel={`${formatDateWithDay(dateStr)}${isMissed && !entry ? ', commute unlogged' : ''}`}
+                    className={`size-full items-center justify-center rounded-xl ${
                       isSelected
                         ? 'bg-primary-600 shadow-sm'
                         : isToday
@@ -202,7 +189,7 @@ export default function CalendarScreen() {
         </View>
 
         {/* Legend */}
-        <View className="mt-3 flex-row items-center justify-around rounded-2xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900">
+        <View className="mt-3 flex-row flex-wrap items-center gap-2.5 rounded-2xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900">
           <View className="flex-row items-center">
             <View className="mr-1.5 size-2 rounded-full bg-emerald-500" />
             <Text className="text-[10px] text-neutral-500">Carpool</Text>
@@ -224,8 +211,8 @@ export default function CalendarScreen() {
         {/* Selected Date Detail Card */}
         <View className="mt-5 rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
           <View className="flex-row items-center justify-between">
-            <View>
-              <Text className="text-xs font-semibold tracking-wider text-neutral-400 uppercase">
+            <View className="mr-2 flex-1">
+              <Text className="text-xs font-semibold tracking-wider text-neutral-500 uppercase">
                 Selected Date
               </Text>
               <Text className="text-lg font-bold text-neutral-900 dark:text-white">
@@ -233,7 +220,7 @@ export default function CalendarScreen() {
               </Text>
             </View>
 
-            {selectedCommute
+            {!isSelectedDateFuture && (selectedCommute
               ? (
                   <CommuteBadge type={selectedCommute.commute_type} size="md" />
                 )
@@ -243,7 +230,7 @@ export default function CalendarScreen() {
                     )
                   : (
                       <CommuteBadge type="not_logged" size="md" />
-                    )}
+                    ))}
           </View>
 
           {selectedCommute
@@ -256,7 +243,7 @@ export default function CalendarScreen() {
                           key={t.id}
                           className="flex-row items-center justify-between rounded-xl bg-neutral-50 p-3 dark:bg-neutral-800/40"
                         >
-                          <View className="flex-row items-center">
+                          <View className="mr-2 flex-1 flex-row items-center">
                             {t.trip_type === 'morning'
                               ? (
                                   <Sun size={16} color="#d97706" />
@@ -264,7 +251,7 @@ export default function CalendarScreen() {
                               : (
                                   <Moon size={16} color="#6366F1" />
                                 )}
-                            <View className="ml-2.5">
+                            <View className="ml-2.5 flex-1">
                               <Text className="text-xs font-bold text-neutral-800 capitalize dark:text-neutral-200">
                                 {t.trip_type}
                                 {' '}
@@ -317,26 +304,27 @@ export default function CalendarScreen() {
             : (
                 <View className="mt-4 border-t border-neutral-100 pt-3 dark:border-neutral-800">
                   <Text className="text-xs text-neutral-500">
-                    {!isSelectedDateWorkingDay
-                      ? 'Scheduled week off. Rest day — no commute required.'
-                      : 'No commute recorded for this day.'}
+                    {isSelectedDateFuture
+                      ? 'You can log this commute on or after the selected date.'
+                      : !isSelectedDateWorkingDay ? 'Scheduled week off.' : 'No commute recorded for this day.'}
                   </Text>
 
-                  <TouchableOpacity
-                    onPress={() => router.push(`/quick-log?date=${selectedDate}`)}
-                    className="mt-3 flex-row items-center justify-center rounded-2xl bg-primary-600 py-3 active:bg-primary-700"
-                  >
-                    <Plus size={16} color="#ffffff" />
-                    <Text className="ml-2 text-xs font-bold text-white">
-                      {!isSelectedDateWorkingDay ? 'Log Commute Anyway' : `Log For ${selectedDate}`}
-                    </Text>
-                  </TouchableOpacity>
+                  {!isSelectedDateFuture && (
+                    <TouchableOpacity
+                      onPress={() => router.push(`/quick-log?date=${selectedDate}`)}
+                      className="mt-3 flex-row items-center justify-center rounded-2xl bg-primary-600 py-3 active:bg-primary-700"
+                    >
+                      <Plus size={16} color="#ffffff" />
+                      <Text className="ml-2 text-xs font-bold text-white">
+                        Log a commute
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
               )}
         </View>
 
-        <View className="h-20" />
-      </ScrollView>
-    </View>
+      </ScreenScroll>
+    </Screen>
   );
 }

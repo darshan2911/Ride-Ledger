@@ -9,10 +9,9 @@ import {
   X,
 } from 'lucide-react-native';
 import * as React from 'react';
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Platform,
+  Alert,
   ScrollView,
   TextInput,
   TouchableOpacity,
@@ -20,126 +19,132 @@ import {
 } from 'react-native';
 import { showMessage } from 'react-native-flash-message';
 
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { FocusAwareStatusBar } from '@/components/ui/focus-aware-status-bar';
+import { IconAction, Screen, ScreenFooter, ScreenHeader, ScreenScroll } from '@/components/ui/screen';
 import { selectableCardStyles } from '@/components/ui/selectable-card';
 import { Text } from '@/components/ui/text';
 import { PaymentsRepo } from '@/db';
-import { formatDateWithDay, formatPaise, getTodayDateString, paiseToRupees, rupeesToPaise } from '@/lib/currency';
+import { formatDateWithDay, formatPaise, getTodayDateString, isLedgerDate, paiseToRupees, parseRupeesToPaise } from '@/lib/currency';
 import { useOwner, useOwners, useOwnerTrips, useSettings } from '@/lib/hooks/use-rideledger';
 import { useRideLedgerStore } from '@/lib/rideledger-store';
 
 export default function RecordPaymentScreen() {
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ ownerId?: string }>();
-  const { owners } = useOwners(false);
+  const { ownerId } = useLocalSearchParams<{ ownerId?: string }>();
+  const { owners } = useOwners(true);
   const { settings } = useSettings();
+  const [chosenOwnerId, setSelectedOwnerId] = useState<string>();
+  const eligibleOwners = owners.filter(owner => owner.is_active === 1 || owner.outstanding_balance_paise > 0 || owner.id === ownerId);
+  const selectedOwner = eligibleOwners.find(owner => owner.id === (chosenOwnerId ?? ownerId))
+    ?? eligibleOwners.find(owner => owner.id === settings.default_owner_id && owner.outstanding_balance_paise > 0)
+    ?? eligibleOwners.find(owner => owner.outstanding_balance_paise > 0)
+    ?? eligibleOwners.find(owner => owner.id === settings.default_owner_id)
+    ?? eligibleOwners[0];
+
+  return <PaymentForm key={selectedOwner?.id ?? ''} ownerId={selectedOwner?.id ?? ''} owners={eligibleOwners} selectOwner={setSelectedOwnerId} />;
+}
+
+function PaymentForm({ ownerId: selectedOwnerId, owners, selectOwner }: {
+  ownerId: string;
+  owners: ReturnType<typeof useOwners>['owners'];
+  selectOwner: (id: string) => void;
+}) {
+  const router = useRouter();
   const triggerRefresh = useRideLedgerStore(s => s.triggerRefresh);
-
-  const [selectedOwnerId, setSelectedOwnerId] = useState<string>(
-    params.ownerId || (owners.length > 0 ? owners[0].id : ''),
-  );
-
-  useEffect(() => {
-    if (!selectedOwnerId && owners.length > 0) {
-      const defaultOwner = (settings?.default_owner_id ? owners.find(o => o.id === settings.default_owner_id) : null) || owners[0];
-      setSelectedOwnerId(params.ownerId || defaultOwner.id);
-    }
-  }, [owners, params.ownerId, selectedOwnerId, settings?.default_owner_id]);
-
   const { owner } = useOwner(selectedOwnerId);
-  const unpaidTrips = useOwnerTrips(selectedOwnerId, 'unpaid');
-  const partiallyPaidTrips = useOwnerTrips(selectedOwnerId, 'partially_paid');
-  const candidateTrips = [...unpaidTrips, ...partiallyPaidTrips];
+  const trips = useOwnerTrips(selectedOwnerId);
+  const candidateTrips = trips.filter(trip => trip.remaining_paise > 0).sort((a, b) => (
+    a.date.localeCompare(b.date) || b.trip_type.localeCompare(a.trip_type)
+  ));
+  const [selection, setSelection] = useState<string[]>();
+  const selectedTripIds = candidateTrips.filter(trip => !selection || selection.includes(trip.id)).map(trip => trip.id);
+  const selectedTotalPaise = candidateTrips
+    .filter(trip => selectedTripIds.includes(trip.id))
+    .reduce((sum, trip) => sum + trip.remaining_paise, 0);
 
-  const [selectedTripIds, setSelectedTripIds] = useState<string[]>([]);
-  const [paymentDate, setPaymentDate] = useState(getTodayDateString());
-  const [amountStr, setAmountStr] = useState('');
+  const balancePaise = owner?.outstanding_balance_paise ?? 0;
+  const unpaidPaise = candidateTrips.reduce((total, trip) => total + trip.remaining_paise, 0);
+  const availableCreditPaise = Math.max(0, unpaidPaise - balancePaise);
+  const suggestedAmount = Math.min(selectedTotalPaise, Math.max(0, balancePaise));
+  const [paymentDate, setPaymentDate] = useState(getTodayDateString);
+  const [customAmount, setAmountStr] = useState<string>();
+  const amountStr = customAmount ?? (suggestedAmount > 0 ? String(paiseToRupees(suggestedAmount)) : '');
+  const amountPaise = parseRupeesToPaise(amountStr);
+  const allocatedPaise = Math.min(amountPaise ?? 0, selectedTotalPaise);
+  const advancePaise = Math.max(0, (amountPaise ?? 0) - selectedTotalPaise);
+  const excessBalancePaise = Math.max(0, (amountPaise ?? 0) - Math.max(balancePaise, 0));
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi');
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const paymentSaved = useRef(false);
+  const canRecord = Boolean(owner && isLedgerDate(paymentDate) && paymentDate <= getTodayDateString()
+    && amountPaise !== null && amountPaise > 0 && !isSubmitting);
 
-  // Auto-select all trips and compute total pending when owner changes
-  useEffect(() => {
-    if (owner) {
-      const allIds = candidateTrips.map(t => t.id);
-      setSelectedTripIds(allIds);
-      const totalPendingPaise = candidateTrips.reduce((sum, t) => sum + t.remaining_paise, 0);
-      setAmountStr(String(paiseToRupees(totalPendingPaise)));
-    }
-  }, [selectedOwnerId, candidateTrips.length]);
+  const close = () => {
+    if (router.canGoBack())
+      router.back();
+    else
+      router.replace('/(app)');
+  };
+
+  const updateSelection = (ids: string[] | undefined) => {
+    setSelection(ids);
+  };
 
   const toggleTripSelection = (tripId: string) => {
-    setSelectedTripIds((prev) => {
-      const updated = prev.includes(tripId)
-        ? prev.filter(id => id !== tripId)
-        : [...prev, tripId];
-
-      const selectedTripsSum = candidateTrips
-        .filter(t => updated.includes(t.id))
-        .reduce((sum, t) => sum + t.remaining_paise, 0);
-      setAmountStr(String(paiseToRupees(selectedTripsSum)));
-      return updated;
-    });
-  };
-
-  const handleSelectAll = () => {
-    const allIds = candidateTrips.map(t => t.id);
-    setSelectedTripIds(allIds);
-    const totalPendingPaise = candidateTrips.reduce((sum, t) => sum + t.remaining_paise, 0);
-    setAmountStr(String(paiseToRupees(totalPendingPaise)));
-  };
-
-  const handleClearSelection = () => {
-    setSelectedTripIds([]);
-    setAmountStr('0');
+    updateSelection(selectedTripIds.includes(tripId)
+      ? selectedTripIds.filter(id => id !== tripId)
+      : [...selectedTripIds, tripId]);
   };
 
   const handleConfirmPayment = () => {
-    // Edge Case EC-D4: Future payment date validation
-    if (paymentDate > getTodayDateString()) {
-      showMessage({
-        message: 'Invalid Payment Date',
-        description: 'Payment date cannot be in the future.',
-        type: 'warning',
-      });
+    if (!isLedgerDate(paymentDate) || paymentDate > getTodayDateString()) {
+      Alert.alert('Check payment date', 'Enter a valid date in YYYY-MM-DD format, today or earlier.');
       return;
     }
-
-    const amountPaise = rupeesToPaise(amountStr);
-    if (amountPaise <= 0) {
-      showMessage({
-        message: 'Invalid Amount',
-        description: 'Please enter a valid payment amount greater than ₹0.',
-        type: 'warning',
-      });
+    if (amountPaise === null || amountPaise <= 0) {
+      Alert.alert('Check payment amount', 'Enter an amount above ₹0 with up to two decimal places.');
       return;
     }
+    if (advancePaise > 0 || excessBalancePaise > 0) {
+      const description = advancePaise > 0
+        ? `${formatPaise(advancePaise)} will be kept as credit for ${owner?.name}.`
+        : `This payment exceeds the current balance by ${formatPaise(excessBalancePaise)} after existing credit.`;
+      Alert.alert('Confirm payment above balance or selected fares', description, [
+        { text: 'Edit amount', style: 'cancel' },
+        { text: 'Record payment', onPress: () => savePayment(amountPaise) },
+      ]);
+      return;
+    }
+    savePayment(amountPaise);
+  };
 
+  function savePayment(amount: number) {
+    if (paymentSaved.current)
+      return;
+    paymentSaved.current = true;
     setIsSubmitting(true);
     try {
       PaymentsRepo.recordPayment({
         owner_id: selectedOwnerId,
-        amount_paise: amountPaise,
+        amount_paise: amount,
         payment_date: paymentDate,
         payment_method: paymentMethod,
-        trip_ids: selectedTripIds.length > 0 ? selectedTripIds : undefined,
+        trip_ids: selectedTripIds,
         notes: notes.trim() || undefined,
       });
 
       triggerRefresh();
       showMessage({
-        message: 'Payment Recorded! 💰',
-        description: `Settled ${formatPaise(amountPaise)} for ${owner?.name}`,
+        message: 'Payment recorded',
+        description: `Recorded ${formatPaise(amount)} for ${owner?.name}`,
         type: 'success',
       });
-      router.back();
+      close();
     }
-    catch (error: any) {
+    catch (error) {
+      paymentSaved.current = false;
       showMessage({
         message: 'Payment Failed',
-        description: error.message || 'Error recording payment',
+        description: error instanceof Error ? error.message : 'Error recording payment',
         type: 'danger',
       });
     }
@@ -149,38 +154,20 @@ export default function RecordPaymentScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={{ paddingTop: insets.top }}
-      className="flex-1 bg-neutral-50 dark:bg-neutral-950"
-    >
-      <FocusAwareStatusBar />
+    <Screen form pinnedFooter={owners.length > 0}>
 
-      {/* Header */}
-      <View className="flex-row items-center justify-between border-b border-neutral-200 bg-white px-5 py-4 dark:border-neutral-800 dark:bg-neutral-900">
-        <View>
-          <Text className="text-xl font-bold text-neutral-900 dark:text-white">
-            Record Payment
-          </Text>
-          <Text className="text-xs text-neutral-500">
-            Settle outstanding carpool balance
-          </Text>
-        </View>
-        <TouchableOpacity
-          onPress={() => router.back()}
-          className="rounded-full bg-neutral-100 p-2 dark:bg-neutral-800"
-        >
-          <X size={20} color="#71717a" />
-        </TouchableOpacity>
-      </View>
+      <ScreenHeader
+        title="Record Payment"
+        trailing={<IconAction label="Close payment form" icon={<X size={20} color="#737373" />} onPress={close} />}
+      />
 
       {owners.length === 0 ? (
-        <View className="flex-1 items-center justify-center p-8 text-center">
+        <ScreenScroll contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center' }}>
           <View className="size-16 items-center justify-center rounded-full bg-primary-50 dark:bg-primary-950/60">
             <User size={30} color="#FF6C00" />
           </View>
           <Text className="mt-4 text-lg font-bold text-neutral-900 dark:text-white">
-            No Carpool Owners Found
+            No drivers yet
           </Text>
           <Text className="mt-1.5 max-w-[280px] text-center text-xs text-neutral-500">
             You haven’t added any carpool drivers yet. Add your driver first to record carpool trips and settlements.
@@ -189,15 +176,15 @@ export default function RecordPaymentScreen() {
             onPress={() => router.replace('/owners/edit')}
             className="mt-6 flex-row items-center rounded-2xl bg-primary-600 px-6 py-3.5 shadow-sm active:bg-primary-700"
           >
-            <Text className="text-sm font-bold text-white">+ Add Carpool Owner</Text>
+            <Text className="text-sm font-bold text-white">+ Add Driver</Text>
           </TouchableOpacity>
-        </View>
+        </ScreenScroll>
       ) : (
         <>
-          <ScrollView className="flex-1 px-5 py-4" showsVerticalScrollIndicator={false}>
-            {/* Carpool Owner Selector */}
+          <ScreenScroll>
+            {/* Driver Selector */}
             <Text className="mb-2 text-xs font-semibold tracking-wider text-neutral-500 uppercase">
-              Carpool Owner
+              Driver
             </Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mb-5 flex-row">
               {owners.map((o) => {
@@ -205,22 +192,38 @@ export default function RecordPaymentScreen() {
                 return (
                   <TouchableOpacity
                     key={o.id}
-                    onPress={() => setSelectedOwnerId(o.id)}
-                    className={`mr-2 flex-row items-center rounded-2xl border px-4 py-3 ${selectableCardStyles.container(
+                    onPress={() => {
+                      if (isSelected)
+                        return;
+                      if (notes.trim() || customAmount !== undefined || selection !== undefined
+                        || paymentMethod !== 'upi' || paymentDate !== getTodayDateString()) {
+                        Alert.alert('Switch driver?', 'This will clear your current payment draft.', [
+                          { text: 'Keep editing', style: 'cancel' },
+                          { text: 'Switch driver', onPress: () => selectOwner(o.id) },
+                        ]);
+                      }
+                      else {
+                        selectOwner(o.id);
+                      }
+                    }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected }}
+                    className={`mr-2 min-h-12 max-w-64 flex-row items-center rounded-2xl border px-4 py-3 ${selectableCardStyles.container(
                       isSelected,
                     )}`}
                   >
                     <User size={16} color={isSelected ? '#FF6C00' : '#71717a'} />
-                    <View className="ml-2.5">
+                    <View className="mr-2 ml-2.5 shrink">
                       <Text
                         className={`text-sm font-bold ${selectableCardStyles.title(isSelected)}`}
                       >
                         {o.name}
+                        {o.is_active ? '' : ' (archived)'}
                       </Text>
                       <Text
                         className={`text-xs ${selectableCardStyles.subtitle(isSelected)}`}
                       >
-                        Pending:
+                        Balance:
                         {' '}
                         {formatPaise(o.outstanding_balance_paise)}
                       </Text>
@@ -240,23 +243,46 @@ export default function RecordPaymentScreen() {
                 <TextInput
                   value={amountStr}
                   onChangeText={setAmountStr}
-                  keyboardType="numeric"
+                  keyboardType="decimal-pad"
+                  accessibilityLabel="Payment amount in rupees"
                   placeholder="0"
                   placeholderTextColor="#a1a1aa"
                   className="flex-1 text-3xl font-extrabold text-neutral-900 dark:text-white"
                 />
               </View>
-              <View className="mt-3 flex-row items-center justify-between">
-                <Text className="text-xs text-neutral-500">
-                  Total Outstanding:
-                  {' '}
-                  {formatPaise(owner?.outstanding_balance_paise || 0)}
+              {customAmount !== undefined && (amountPaise === null || amountPaise === 0) && (
+                <Text className="mt-2 text-sm text-red-700 dark:text-red-300">Enter an amount above ₹0 with up to two decimal places.</Text>
+              )}
+              <View className="mt-3 gap-1">
+                <Text className="text-xs text-neutral-600 dark:text-neutral-300">
+                  {balancePaise < 0 ? 'Driver credit' : 'Balance due'}
+                  {' · '}
+                  {formatPaise(Math.abs(balancePaise))}
                 </Text>
-                <TouchableOpacity
-                  onPress={() => setAmountStr(String(paiseToRupees(owner?.outstanding_balance_paise || 0)))}
-                >
-                  <Text className="text-xs font-bold text-primary-600">Pay Full Amount</Text>
-                </TouchableOpacity>
+                {availableCreditPaise > 0 && (
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    onPress={() => router.push(`/owners/${selectedOwnerId}`)}
+                    className="min-h-12 justify-center self-start"
+                  >
+                    <Text className="text-sm font-semibold text-primary-600 dark:text-primary-300">
+                      View
+                      {' '}
+                      {formatPaise(availableCreditPaise)}
+                      {' '}
+                      available credit
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                {customAmount !== undefined && (
+                  <TouchableOpacity
+                    onPress={() => setAmountStr(undefined)}
+                    accessibilityRole="button"
+                    className="min-h-12 justify-center self-start"
+                  >
+                    <Text className="text-sm font-semibold text-primary-600 dark:text-primary-300">Use suggested amount</Text>
+                  </TouchableOpacity>
+                )}
               </View>
             </View>
 
@@ -264,17 +290,19 @@ export default function RecordPaymentScreen() {
             <View className="mb-5 gap-4 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
               <View>
                 <Text className="mb-2 text-xs font-medium text-neutral-500">Payment Method</Text>
-                <View className="flex-row gap-2">
-                  {(['upi', 'cash', 'bank_transfer'] as PaymentMethod[]).map(method => (
+                <View className="flex-row flex-wrap gap-2">
+                  {(['upi', 'cash', 'bank_transfer', 'other'] as const).map(method => (
                     <TouchableOpacity
                       key={method}
                       onPress={() => setPaymentMethod(method)}
-                      className={`flex-1 items-center rounded-xl border py-2.5 ${selectableCardStyles.container(
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: paymentMethod === method }}
+                      className={`min-h-11 min-w-[45%] flex-1 items-center justify-center rounded-xl border p-2 ${selectableCardStyles.container(
                         paymentMethod === method,
                       )}`}
                     >
                       <Text
-                        className={`text-xs font-bold uppercase ${selectableCardStyles.title(
+                        className={`text-center text-xs font-bold uppercase ${selectableCardStyles.title(
                           paymentMethod === method,
                         )}`}
                       >
@@ -285,7 +313,7 @@ export default function RecordPaymentScreen() {
                 </View>
               </View>
 
-              <View className="flex-row items-center justify-between border-t border-neutral-100 pt-2 dark:border-neutral-800">
+              <View className="mt-2 gap-2">
                 <View className="flex-row items-center">
                   <CalendarIcon size={16} color="#FF6C00" />
                   <Text className="ml-2 text-xs font-medium text-neutral-600 dark:text-neutral-400">
@@ -295,31 +323,51 @@ export default function RecordPaymentScreen() {
                 <TextInput
                   value={paymentDate}
                   onChangeText={setPaymentDate}
-                  className="rounded-lg border border-neutral-200 px-3 py-1 text-xs font-semibold text-neutral-900 dark:border-neutral-700 dark:text-white"
+                  accessibilityLabel="Payment date in year-month-day format"
+                  placeholder="YYYY-MM-DD"
+                  maxLength={10}
+                  className="rounded-lg border border-neutral-200 px-3 py-2 text-sm text-neutral-900 dark:border-neutral-700 dark:text-white"
                 />
+                {(!isLedgerDate(paymentDate) || paymentDate > getTodayDateString()) && (
+                  <Text className="text-sm text-red-700 dark:text-red-300">Enter today or an earlier date in YYYY-MM-DD format.</Text>
+                )}
               </View>
+            </View>
+
+            <View className="mb-5 gap-2 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+              <Text className="text-sm font-bold text-neutral-900 dark:text-white">Payment breakdown</Text>
+              <Text className="text-sm text-neutral-600 dark:text-neutral-300">
+                {formatPaise(allocatedPaise)}
+                {' '}
+                to selected trips, oldest first
+              </Text>
+              {advancePaise > 0 && (
+                <Text className="text-sm font-semibold text-primary-800 dark:text-primary-200">
+                  {formatPaise(advancePaise)}
+                  {' '}
+                  kept as advance credit
+                </Text>
+              )}
             </View>
 
             {/* Outstanding Trips Allocation List */}
             <View className="mb-5 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
-              <View className="mb-3 flex-row items-center justify-between">
-                <Text className="text-sm font-bold text-neutral-900 dark:text-white">
-                  Allocate to Trips (
-                  {selectedTripIds.length}
-                  /
-                  {candidateTrips.length}
-                  )
-                </Text>
-                <View className="flex-row items-center gap-2">
-                  <TouchableOpacity onPress={handleSelectAll}>
-                    <Text className="text-xs font-semibold text-primary-600">Select All</Text>
+              <Text className="text-sm font-bold text-neutral-900 dark:text-white">
+                {selectedTripIds.length}
+                {' of '}
+                {candidateTrips.length}
+                {' unpaid trips selected'}
+              </Text>
+              {candidateTrips.length > 0 && (
+                <View className="mb-1 flex-row flex-wrap items-center gap-4">
+                  <TouchableOpacity onPress={() => updateSelection(undefined)} accessibilityRole="button" className="min-h-11 shrink-0 justify-center">
+                    <Text className="text-xs font-semibold text-primary-600 dark:text-primary-300">Select all</Text>
                   </TouchableOpacity>
-                  <Text className="text-xs text-neutral-400">|</Text>
-                  <TouchableOpacity onPress={handleClearSelection}>
-                    <Text className="text-xs font-semibold text-neutral-500">Clear</Text>
+                  <TouchableOpacity onPress={() => updateSelection([])} accessibilityRole="button" className="min-h-11 shrink-0 justify-center">
+                    <Text className="text-xs font-semibold text-neutral-600 dark:text-neutral-300">Clear selection</Text>
                   </TouchableOpacity>
                 </View>
-              </View>
+              )}
 
               {candidateTrips.length === 0
                 ? (
@@ -340,6 +388,8 @@ export default function RecordPaymentScreen() {
                           <TouchableOpacity
                             key={t.id}
                             onPress={() => toggleTripSelection(t.id)}
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked: isSelected }}
                             className={`flex-row items-center justify-between rounded-xl border p-3 ${selectableCardStyles.container(
                               isSelected,
                             )}`}
@@ -407,33 +457,33 @@ export default function RecordPaymentScreen() {
               <TextInput
                 value={notes}
                 onChangeText={setNotes}
+                accessibilityLabel="Payment notes"
+                multiline
                 placeholder="e.g. Paid via Google Pay / UPI Ref ID"
                 placeholderTextColor="#a1a1aa"
                 className="rounded-2xl border border-neutral-200 bg-white p-3.5 text-sm dark:border-neutral-800 dark:bg-neutral-900 dark:text-white"
               />
             </View>
 
-            <View className="h-24" />
-          </ScrollView>
+          </ScreenScroll>
 
           {/* Submit Button */}
-          <View
-            style={{ paddingBottom: Math.max(20, insets.bottom + 12) }}
-            className="border-t border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900"
-          >
+          <ScreenFooter>
             <TouchableOpacity
               onPress={handleConfirmPayment}
-              disabled={isSubmitting}
-              className="flex-row items-center justify-center rounded-2xl bg-emerald-600 py-4 shadow-md active:bg-emerald-700"
+              disabled={!canRecord}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !canRecord }}
+              className="flex-row items-center justify-center gap-2 rounded-2xl bg-emerald-700 p-4 shadow-md active:bg-emerald-800 disabled:opacity-60"
             >
               <CreditCard size={20} color="#ffffff" />
-              <Text className="ml-2 text-base font-bold text-white">
-                {isSubmitting ? 'Recording...' : `Confirm Payment of ${formatPaise(rupeesToPaise(amountStr))}`}
+              <Text className="shrink text-center text-base font-bold text-white">
+                {isSubmitting ? 'Recording…' : amountPaise ? `Record ${formatPaise(amountPaise)}` : 'Record payment'}
               </Text>
             </TouchableOpacity>
-          </View>
+          </ScreenFooter>
         </>
       )}
-    </KeyboardAvoidingView>
+    </Screen>
   );
 }

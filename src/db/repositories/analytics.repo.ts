@@ -17,7 +17,7 @@ export const AnalyticsRepo = {
     const today_trips_count = todayCommute ? todayCommute.trips.length : 0;
 
     // 2. Owners summary and total outstanding
-    const owners = OwnersRepo.getAllOwners(false);
+    const owners = OwnersRepo.getAllOwners(true);
     const total_outstanding_paise = owners.reduce(
       (sum, o) => sum + Math.max(0, o.outstanding_balance_paise),
       0,
@@ -69,7 +69,7 @@ export const AnalyticsRepo = {
     const unlogged_past_days_count = unloggedDates.length;
 
     // 7. Recent commutes
-    const recent_commutes = CommutesRepo.getCommuteHistory().slice(0, 5);
+    const recent_commutes = CommutesRepo.getCommuteHistory({ limit: 5 });
 
     return {
       today_status,
@@ -82,7 +82,7 @@ export const AnalyticsRepo = {
       month_own_vehicle_days,
       month_leave_days,
       unlogged_past_days_count,
-      owners,
+      owners: owners.filter(owner => owner.is_active === 1),
       recent_commutes,
     };
   },

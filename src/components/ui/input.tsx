@@ -10,21 +10,21 @@ import { Text } from './text';
 const inputTv = tv({
   slots: {
     container: 'mb-2',
-    label: 'text-grey-100 mb-1 text-lg dark:text-neutral-100',
+    label: 'mb-1 text-sm font-semibold text-neutral-700 dark:text-neutral-200',
     input:
-      'font-inter mt-0 rounded-xl border-[0.5px] border-neutral-300 bg-neutral-100 px-4 py-3 text-base/5 font-medium dark:border-neutral-700 dark:bg-neutral-800 dark:text-white',
+      'font-inter min-h-12 rounded-xl border border-neutral-300 bg-neutral-100 px-4 py-3 text-base/5 font-medium dark:border-neutral-700 dark:bg-neutral-800 dark:text-white',
   },
 
   variants: {
     focused: {
       true: {
-        input: 'border-neutral-400 dark:border-neutral-300',
+        input: 'border-primary-600 dark:border-primary-400',
       },
     },
     error: {
       true: {
         input: 'border-danger-600',
-        label: 'text-danger-600 dark:text-danger-600',
+        label: 'text-danger-600 dark:text-danger-300',
       },
     },
     disabled: {
@@ -47,7 +47,7 @@ export type NInputProps = {
 } & TextInputProps;
 
 export function Input({ ref, ...props }: NInputProps & { ref?: React.Ref<NTextInput | null> }) {
-  const { label, error, testID, onBlur: onBlurProp, onFocus: onFocusProp, ...inputProps } = props;
+  const { label, error, testID, disabled, onBlur: onBlurProp, onFocus: onFocusProp, ...inputProps } = props;
   const [isFocussed, setIsFocussed] = React.useState(false);
 
   const onBlur = React.useCallback(
@@ -69,7 +69,7 @@ export function Input({ ref, ...props }: NInputProps & { ref?: React.Ref<NTextIn
   const styles = inputTv({
     error: Boolean(error),
     focused: isFocussed,
-    disabled: Boolean(props.disabled),
+    disabled: Boolean(disabled),
   });
 
   return (
@@ -90,6 +90,9 @@ export function Input({ ref, ...props }: NInputProps & { ref?: React.Ref<NTextIn
         onBlur={onBlur}
         onFocus={onFocus}
         {...inputProps}
+        editable={inputProps.editable !== false && !disabled}
+        accessibilityLabel={inputProps.accessibilityLabel ?? label}
+        accessibilityState={{ ...inputProps.accessibilityState, disabled: Boolean(disabled || inputProps.editable === false) }}
         style={StyleSheet.flatten([
           { writingDirection: I18nManager.isRTL ? 'rtl' : 'ltr' },
           { textAlign: I18nManager.isRTL ? 'right' : 'left' },
@@ -99,7 +102,8 @@ export function Input({ ref, ...props }: NInputProps & { ref?: React.Ref<NTextIn
       {error && (
         <Text
           testID={testID ? `${testID}-error` : undefined}
-          className="text-sm text-danger-400 dark:text-danger-600"
+          accessibilityLiveRegion="polite"
+          className="text-sm text-danger-700 dark:text-danger-300"
         >
           {error}
         </Text>
