@@ -60,6 +60,8 @@ export function SelectableCard({
     <TouchableOpacity
       activeOpacity={0.7}
       onPress={onPress}
+      accessibilityRole={showCheckbox ? 'checkbox' : 'button'}
+      accessibilityState={showCheckbox ? { checked: selected } : { selected }}
       className={`flex-row items-center justify-between rounded-2xl border p-4 shadow-sm ${selectableCardStyles.container(
         selected,
       )} ${className}`}

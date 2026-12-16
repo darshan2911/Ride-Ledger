@@ -30,7 +30,7 @@ function parseSettings(row: RawSettingsRow): AppSettings {
 export const SettingsRepo = {
   getSettings(): AppSettings {
     const db = getDatabase();
-    const row = db.getFirstSync<RawSettingsRow>('SELECT * FROM app_settings WHERE id = "default"');
+    const row = db.getFirstSync<RawSettingsRow>('SELECT * FROM app_settings WHERE id = ?', ['default']);
     if (!row) {
       throw new Error('Default settings not found. Database must be initialized first.');
     }
@@ -48,7 +48,7 @@ export const SettingsRepo = {
            secondary_reminder_enabled = ?, secondary_reminder_hour = ?, secondary_reminder_minute = ?,
            default_owner_id = ?, theme = ?, currency = ?, currency_symbol = ?,
            working_days = ?, tracking_start_date = ?
-       WHERE id = "default"`,
+       WHERE id = 'default'`,
       [
         merged.reminder_enabled ? 1 : 0,
         merged.reminder_hour,

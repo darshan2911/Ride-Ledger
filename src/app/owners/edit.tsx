@@ -1,53 +1,60 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Check, Moon, Phone, Sun, User, X } from 'lucide-react-native';
 import * as React from 'react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { showMessage } from 'react-native-flash-message';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { FocusAwareStatusBar } from '@/components/ui/focus-aware-status-bar';
+import { IconAction, Screen, ScreenFooter, ScreenHeader, ScreenScroll } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
 import { OwnersRepo } from '@/db';
-import { paiseToRupees, rupeesToPaise } from '@/lib/currency';
+import { paiseToRupees, parseRupeesToPaise } from '@/lib/currency';
 import { useOwner, useSettings } from '@/lib/hooks/use-rideledger';
 import { useRideLedgerStore } from '@/lib/rideledger-store';
 
 export default function EditOwnerScreen() {
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ id?: string }>();
-  const isEditing = Boolean(params.id);
+  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { owner } = useOwner(id ?? '');
+  return <OwnerForm key={id ?? 'new'} owner={owner} missing={Boolean(id && !owner)} />;
+}
 
-  const { owner } = useOwner(params.id || '');
+function OwnerForm({ owner, missing }: { owner: ReturnType<typeof useOwner>['owner']; missing: boolean }) {
+  const router = useRouter();
+  const isEditing = owner !== null;
   const { settings, update: updateSettings } = useSettings();
   const triggerRefresh = useRideLedgerStore(s => s.triggerRefresh);
-
-  const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [morningFareStr, setMorningFareStr] = useState('60');
-  const [eveningFareStr, setEveningFareStr] = useState('60');
-  const [notes, setNotes] = useState('');
-  const [isDefault, setIsDefault] = useState(false);
+  const [name, setName] = useState(owner?.name ?? '');
+  const [phone, setPhone] = useState(owner?.phone ?? '');
+  const [morningFareStr, setMorningFareStr] = useState(() => String(paiseToRupees(owner?.default_morning_fare_paise ?? 6000)));
+  const [eveningFareStr, setEveningFareStr] = useState(() => String(paiseToRupees(owner?.default_evening_fare_paise ?? 6000)));
+  const [notes, setNotes] = useState(owner?.notes ?? '');
+  const [isDefault, setIsDefault] = useState(Boolean(owner && settings.default_owner_id === owner.id));
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (owner && isEditing) {
-      setName(owner.name);
-      setPhone(owner.phone || '');
-      setMorningFareStr(String(paiseToRupees(owner.default_morning_fare_paise)));
-      setEveningFareStr(String(paiseToRupees(owner.default_evening_fare_paise)));
-      setNotes(owner.notes || '');
-      setIsDefault(settings.default_owner_id === owner.id);
-    }
-  }, [owner, isEditing, settings.default_owner_id]);
+  const close = () => {
+    if (router.canGoBack())
+      router.back();
+    else
+      router.replace('/owners');
+  };
+
+  if (missing) {
+    return (
+      <Screen>
+        <ScreenHeader title="Driver unavailable" />
+        <ScreenScroll contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}>
+          <Text className="text-center text-sm text-neutral-700 dark:text-neutral-300">Open the driver list to choose an account.</Text>
+          <TouchableOpacity onPress={close} accessibilityRole="button" className="mt-4 min-h-12 justify-center rounded-xl bg-primary-600 px-4">
+            <Text className="text-center font-semibold text-white">View drivers</Text>
+          </TouchableOpacity>
+        </ScreenScroll>
+      </Screen>
+    );
+  }
 
   const handleSave = () => {
     const trimmedName = name.trim();
@@ -63,7 +70,7 @@ export default function EditOwnerScreen() {
     // Edge Case EC-C2: Prevent duplicate owner names
     const allOwners = OwnersRepo.getAllOwners(true);
     const hasDuplicate = allOwners.some(
-      o => o.name.toLowerCase() === trimmedName.toLowerCase() && o.id !== params.id,
+      o => o.name.toLowerCase() === trimmedName.toLowerCase() && o.id !== owner?.id,
     );
     if (hasDuplicate) {
       showMessage({
@@ -76,23 +83,23 @@ export default function EditOwnerScreen() {
 
     setIsSubmitting(true);
     try {
-      const morningFarePaise = rupeesToPaise(morningFareStr);
-      const eveningFarePaise = rupeesToPaise(eveningFareStr);
+      const morningFarePaise = parseRupeesToPaise(morningFareStr);
+      const eveningFarePaise = parseRupeesToPaise(eveningFareStr);
 
-      if (morningFarePaise < 0 || eveningFarePaise < 0) {
+      if (morningFarePaise === null || eveningFarePaise === null) {
         showMessage({
           message: 'Invalid Fare',
-          description: 'Fares cannot be negative.',
+          description: 'Enter a valid fare with up to two decimal places.',
           type: 'warning',
         });
         setIsSubmitting(false);
         return;
       }
 
-      let savedOwnerId = params.id;
+      let savedOwnerId = owner?.id;
 
-      if (isEditing && params.id) {
-        OwnersRepo.updateOwner(params.id, {
+      if (owner) {
+        OwnersRepo.updateOwner(owner.id, {
           name: trimmedName,
           phone: phone.trim() || null,
           default_morning_fare_paise: morningFarePaise,
@@ -124,12 +131,12 @@ export default function EditOwnerScreen() {
         description: `${name} has been saved successfully.`,
         type: 'success',
       });
-      router.back();
+      close();
     }
-    catch (error: any) {
+    catch (error) {
       showMessage({
         message: 'Failed to save owner',
-        description: error.message || 'Error occurred',
+        description: error instanceof Error ? error.message : 'Error occurred',
         type: 'danger',
       });
     }
@@ -139,37 +146,25 @@ export default function EditOwnerScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={{ paddingTop: insets.top }}
-      className="flex-1 bg-neutral-50 dark:bg-neutral-950"
-    >
-      <FocusAwareStatusBar />
+    <Screen form pinnedFooter>
 
-      {/* Header */}
-      <View className="flex-row items-center justify-between border-b border-neutral-200 bg-white px-5 py-4 dark:border-neutral-800 dark:bg-neutral-900">
-        <Text className="text-xl font-bold text-neutral-900 dark:text-white">
-          {isEditing ? 'Edit Carpool Owner' : 'Add Carpool Owner'}
-        </Text>
-        <TouchableOpacity
-          onPress={() => router.back()}
-          className="rounded-full bg-neutral-100 p-2 dark:bg-neutral-800"
-        >
-          <X size={20} color="#71717a" />
-        </TouchableOpacity>
-      </View>
+      <ScreenHeader
+        title={isEditing ? 'Edit driver' : 'Add driver'}
+        trailing={<IconAction label="Close driver form" icon={<X size={20} color="#737373" />} onPress={close} />}
+      />
 
-      <ScrollView className="flex-1 px-5 py-4" showsVerticalScrollIndicator={false}>
+      <ScreenScroll>
         {/* Name Input */}
         <View className="mb-4">
           <Text className="mb-1.5 text-xs font-semibold tracking-wider text-neutral-500 uppercase">
-            Owner / Driver Name *
+            Driver name
           </Text>
           <View className="flex-row items-center rounded-2xl border border-neutral-200 bg-white px-4 py-3 dark:border-neutral-800 dark:bg-neutral-900">
             <User size={18} color="#71717a" />
             <TextInput
               value={name}
               onChangeText={setName}
+              accessibilityLabel="Driver name"
               placeholder="e.g. Raj or Amit"
               placeholderTextColor="#a1a1aa"
               className="ml-3 flex-1 text-base font-medium text-neutral-900 dark:text-white"
@@ -187,8 +182,9 @@ export default function EditOwnerScreen() {
             <TextInput
               value={phone}
               onChangeText={setPhone}
+              accessibilityLabel="Driver phone number"
               keyboardType="phone-pad"
-              placeholder="+91 98765 43210"
+              placeholder="Optional"
               placeholderTextColor="#a1a1aa"
               className="ml-3 flex-1 text-base text-neutral-900 dark:text-white"
             />
@@ -201,7 +197,7 @@ export default function EditOwnerScreen() {
             Standard Default Fares
           </Text>
 
-          <View className="flex-row items-center justify-between">
+          <View className="flex-row flex-wrap items-center justify-between gap-2">
             <View className="flex-row items-center">
               <Sun size={18} color="#d97706" />
               <Text className="ml-2.5 text-sm font-medium text-neutral-800 dark:text-neutral-200">
@@ -211,12 +207,13 @@ export default function EditOwnerScreen() {
             <TextInput
               value={morningFareStr}
               onChangeText={setMorningFareStr}
-              keyboardType="numeric"
+              accessibilityLabel="Default morning fare in rupees"
+              keyboardType="decimal-pad"
               className="w-24 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-right font-bold text-neutral-900 dark:border-neutral-700 dark:bg-neutral-800 dark:text-white"
             />
           </View>
 
-          <View className="flex-row items-center justify-between border-t border-neutral-100 pt-3 dark:border-neutral-800">
+          <View className="flex-row flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-3 dark:border-neutral-800">
             <View className="flex-row items-center">
               <Moon size={18} color="#6366F1" />
               <Text className="ml-2.5 text-sm font-medium text-neutral-800 dark:text-neutral-200">
@@ -226,7 +223,8 @@ export default function EditOwnerScreen() {
             <TextInput
               value={eveningFareStr}
               onChangeText={setEveningFareStr}
-              keyboardType="numeric"
+              accessibilityLabel="Default evening fare in rupees"
+              keyboardType="decimal-pad"
               className="w-24 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-right font-bold text-neutral-900 dark:border-neutral-700 dark:bg-neutral-800 dark:text-white"
             />
           </View>
@@ -280,6 +278,7 @@ export default function EditOwnerScreen() {
           <TextInput
             value={notes}
             onChangeText={setNotes}
+            accessibilityLabel="Driver notes"
             multiline
             numberOfLines={3}
             placeholder="e.g. Meets at Sector 18 metro, Hyundai Creta"
@@ -287,24 +286,23 @@ export default function EditOwnerScreen() {
             className="rounded-2xl border border-neutral-200 bg-white p-3.5 text-sm text-neutral-900 dark:border-neutral-800 dark:bg-neutral-900 dark:text-white"
           />
         </View>
-      </ScrollView>
+      </ScreenScroll>
 
       {/* Save Button */}
-      <View
-        style={{ paddingBottom: Math.max(20, insets.bottom + 12) }}
-        className="border-t border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900"
-      >
+      <ScreenFooter>
         <TouchableOpacity
           onPress={handleSave}
           disabled={isSubmitting}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: isSubmitting }}
           className="flex-row items-center justify-center rounded-2xl bg-primary-600 py-4 shadow-md active:bg-primary-700"
         >
           <Check size={20} color="#ffffff" />
-          <Text className="ml-2 text-base font-bold text-white">
-            {isSubmitting ? 'Saving...' : 'Save Owner'}
+          <Text className="ml-2 shrink text-center text-base font-bold text-white">
+            {isSubmitting ? 'Saving…' : 'Save driver'}
           </Text>
         </TouchableOpacity>
-      </View>
-    </KeyboardAvoidingView>
+      </ScreenFooter>
+    </Screen>
   );
 }

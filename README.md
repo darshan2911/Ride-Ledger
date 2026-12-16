@@ -27,7 +27,7 @@ If you carpool to work and pay drivers on a weekly or bi-weekly cycle, tracking 
 - Different drivers drive on different days or different shifts (e.g., Raj in the morning for ₹60, Amit in the evening for ₹70).
 - When settlement day comes every 7–15 days, you have to manually calculate past dates and owe balances.
 
-**RideLedger completely eliminates this headache.** It wakes up at your preferred daily reminder time, pops up an interactive Quick Log overlay directly over whatever app you are using, tracks exact balances per driver, and manages settlements in seconds.
+RideLedger tracks each driver’s balance, supports partial payments, and reminds you to log commutes according to your work schedule.
 
 ---
 
@@ -35,9 +35,9 @@ If you carpool to work and pay drivers on a weekly or bi-weekly cycle, tracking 
 
 ### 1. 🚀 Native Android Display Over Other Apps (Overlay Pop-up)
 - **Automatic Pop-up**: Pops up the Quick Log interface directly over any screen or background app when your daily reminder fires.
-- **Reliable Android Alarm Engine**: Uses Android's `AlarmManager.setExactAndAllowWhileIdle()` to guarantee wakeups even when the app is closed, minimized, or the phone is in Doze mode.
+- **Android reminders**: Exact alarms are used when Android grants the permission. Otherwise, reminders can arrive later than the selected time.
 - **Reboot Persistence**: Automatically re-arms exact daily alarms across device reboots via `RECEIVE_BOOT_COMPLETED`.
-- **Actionable Heads-Up Companion**: High-priority notification with a FullScreenIntent fallback and a 1-tap `Log Commute` button.
+- **Notification fallback**: The commute notification opens Quick Log when tapped. The optional overlay requires permission to display over other apps.
 - **In-App Testing**: Test your pop-up with a 5-second countdown button in Settings.
 
 ### 2. ⚡ 5-Second Daily Commute Logging
@@ -63,7 +63,7 @@ If you carpool to work and pay drivers on a weekly or bi-weekly cycle, tracking 
 
 ### 5. 💳 Settlement & FIFO Payment Engine
 - Settle outstanding balances with 1 tap using **UPI**, **Cash**, **Bank Transfer**, or **Other**.
-- Full or partial payment support: Uses a First-In-First-Out (FIFO) algorithm to mark oldest unpaid trips as paid first.
+- Full or partial payment support: Allocates to the oldest selected unpaid trips first. You can apply unused advance credit from the driver’s ledger.
 - Pre-filled settlement amounts and direct links into payment logging.
 
 ### 6. 📅 Interactive Calendar & History
@@ -87,11 +87,11 @@ If you carpool to work and pay drivers on a weekly or bi-weekly cycle, tracking 
 
 ## 🛠️ Architecture & Tech Stack
 
-- **Framework**: [React Native 0.79](https://reactnative.dev/) with [Expo SDK 53](https://expo.dev/)
-- **Routing**: [Expo Router v5](https://docs.expo.dev/router/introduction/) (file-based navigation with typed routes)
+- **Framework**: [React Native 0.81](https://reactnative.dev/) with [Expo SDK 54](https://expo.dev/)
+- **Routing**: [Expo Router v6](https://docs.expo.dev/router/introduction/) (file-based navigation with typed routes)
 - **Database**: Local-First Embedded SQLite via [`expo-sqlite`](https://docs.expo.dev/versions/latest/sdk/sqlite/)
 - **Native Android Module**: Custom Kotlin Module (`RideLedgerOverlayModule.kt`) and Broadcast Receiver (`CommuteReminderReceiver.kt`)
-- **Styling**: [NativeWind v4](https://www.nativewind.dev/) (Tailwind CSS) with native Flexbox `gap-*` spacing
+- **Styling**: [Uniwind](https://www.nativewind.dev/) (Tailwind CSS v4) with native Flexbox `gap-*` spacing
 - **Financial Precision**: All currency stored and computed in integer paise (`₹1 = 100 paise`), eliminating IEEE 754 floating-point rounding errors
 - **UI Components**: Lucide Icons, bottom-sheet modals, flash messages, and edge-to-edge safe area handling
 
@@ -101,9 +101,9 @@ If you carpool to work and pay drivers on a weekly or bi-weekly cycle, tracking 
 
 ### Prerequisites
 
-- Node.js (v18 or v20 LTS recommended)
+- Node.js 22.13 or later
 - [pnpm](https://pnpm.io/) (`corepack enable && corepack prepare pnpm@latest --activate`)
-- Android Studio with Android SDK 35 (Android 15) and command-line tools
+- Android Studio with Android SDK 36 (Android 16) and command-line tools
 - Android device or emulator with developer options and USB debugging enabled
 
 ### Installation
@@ -135,19 +135,26 @@ If you carpool to work and pay drivers on a weekly or bi-weekly cycle, tracking 
 
 ### Standalone Release APK (Direct Install)
 
-To build and install a self-contained release APK that works offline and without Metro:
+Build from the repository root. The checked-in Android project contains the native reminder bridge and receiver.
 
 ```bash
-# Build release APK
-cd android && ./gradlew assembleRelease -x lint -x lintVitalAnalyzeRelease -x lintVitalRelease
-
-# Install directly on your connected Android phone
-adb install -r ./RideLedger-release.apk
+bash scripts/genrate-apk-and-install
+adb install -r RideLedger-release.apk
 ```
 
-The compiled release APK is located at:
-- `RideLedger-release.apk` (Project Root)
-- `android/app/build/outputs/apk/release/app-release.apk`
+The script builds `:app:assembleRelease` and copies the result from
+`android/app/build/outputs/apk/release/app-release.apk` to the repository root.
+It uses the existing local signing key so the APK can upgrade previous sideloaded
+RideLedger installs with the same package and signature.
+
+For distribution with your own signing identity, set `RIDELEDGER_KEYSTORE`,
+`RIDELEDGER_KEYSTORE_PASSWORD`, `RIDELEDGER_KEY_ALIAS`, and
+`RIDELEDGER_KEY_PASSWORD` in the build environment. An installed APK can only be
+updated in place by an APK signed with the same key.
+
+The optional EAS workflows use `RIDELEDGER_EXPO_OWNER` and
+`RIDELEDGER_EAS_PROJECT_ID` from repository variables and `EXPO_TOKEN` from
+repository secrets. The local APK build works offline when dependencies are cached.
 
 ---
 
@@ -158,8 +165,8 @@ To enable RideLedger to pop up over other apps when the reminder triggers:
 1. Open **RideLedger** and navigate to the **Settings** tab.
 2. In the **Display Over Other Apps** card, tap **Grant "Display Over Other Apps" Permission**.
 3. Toggle the permission switch to **Allowed** in Android settings.
-4. Return to RideLedger: the permission status badge will turn green (**Active**).
-5. Tap **Test Overlay Pop-up (5s Delay)**, immediately switch to your home screen or another app, and watch RideLedger pop up over the screen ready for quick logging!
+4. Return to RideLedger and grant **Allow exact alarms** if prompted.
+5. Tap **Test Overlay Pop-up (5s Delay)** and switch to the home screen or another app.
 
 ---
 
@@ -217,6 +224,7 @@ Run tests, type checks, and linting with:
 ```bash
 # Run Jest financial & component tests
 pnpm test
+pnpm test:ledger
 
 # Run TypeScript type check
 pnpm type-check

@@ -60,10 +60,28 @@ class RideLedgerOverlayModule(private val reactContext: ReactApplicationContext)
     }
 
     @ReactMethod
+    fun openExactAlarmSettings(promise: Promise) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val intent = Intent(
+                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:${reactContext.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                reactContext.startActivity(intent)
+            }
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("ALARM_SETTINGS_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
     fun scheduleDailyAlarm(hour: Double, minute: Double, promise: Promise) {
         try {
             val h = hour.toInt()
             val m = minute.toInt()
+            require(h in 0..23 && m in 0..59) { "Invalid reminder time." }
+            CommuteReminderReceiver.scheduleAlarm(reactContext, h, m)
 
             val prefs = reactContext.getSharedPreferences(CommuteReminderReceiver.PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
@@ -72,7 +90,6 @@ class RideLedgerOverlayModule(private val reactContext: ReactApplicationContext)
                 .putInt("reminder_minute", m)
                 .apply()
 
-            CommuteReminderReceiver.scheduleAlarm(reactContext, h, m)
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("SCHEDULE_ALARM_ERROR", e.message, e)
@@ -115,7 +132,7 @@ class RideLedgerOverlayModule(private val reactContext: ReactApplicationContext)
     fun getAlarmStatus(promise: Promise) {
         try {
             val prefs = reactContext.getSharedPreferences(CommuteReminderReceiver.PREFS_NAME, Context.MODE_PRIVATE)
-            val isEnabled = prefs.getBoolean("reminder_enabled", true)
+            val isEnabled = prefs.getBoolean("reminder_enabled", false)
             val hour = prefs.getInt("reminder_hour", 21)
             val minute = prefs.getInt("reminder_minute", 0)
 

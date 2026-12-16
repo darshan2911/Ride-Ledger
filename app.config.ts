@@ -8,8 +8,8 @@ import 'tsx/cjs';
 // eslint-disable-next-line perfectionist/sort-imports
 import Env from './env';
 
-const EXPO_ACCOUNT_OWNER = 'obytes';
-const EAS_PROJECT_ID = 'c3e1075b-6fe7-4686-aa49-35b46a229044';
+const EXPO_ACCOUNT_OWNER = process.env.RIDELEDGER_EXPO_OWNER;
+const EAS_PROJECT_ID = process.env.RIDELEDGER_EAS_PROJECT_ID;
 
 const appIconBadgeConfig: AppIconBadgeConfig = {
   enabled: false,
@@ -33,9 +33,9 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   description: `${Env.EXPO_PUBLIC_NAME} Mobile App`,
   owner: EXPO_ACCOUNT_OWNER,
   scheme: Env.EXPO_PUBLIC_SCHEME,
-  slug: 'obytesapp',
+  slug: 'rideledger',
   version: Env.EXPO_PUBLIC_VERSION.toString(),
-  orientation: 'portrait',
+  orientation: 'default',
   icon: './assets/icon.png',
   userInterfaceStyle: 'automatic',
   newArchEnabled: true,
@@ -59,14 +59,18 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       backgroundColor: '#060B21',
     },
     package: Env.EXPO_PUBLIC_PACKAGE,
+    versionCode: 4,
+    allowBackup: false,
+    blockedPermissions: [
+      'android.permission.READ_EXTERNAL_STORAGE',
+      'android.permission.WRITE_EXTERNAL_STORAGE',
+    ],
     permissions: [
       'android.permission.RECEIVE_BOOT_COMPLETED',
       'android.permission.POST_NOTIFICATIONS',
       'android.permission.SCHEDULE_EXACT_ALARM',
       'android.permission.VIBRATE',
       'android.permission.SYSTEM_ALERT_WINDOW',
-      'android.permission.USE_FULL_SCREEN_INTENT',
-      'android.permission.WAKE_LOCK',
     ],
   },
   web: {
@@ -133,8 +137,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     ],
   ],
   extra: {
-    eas: {
-      projectId: EAS_PROJECT_ID,
-    },
+    ...config.extra,
+    ...(EAS_PROJECT_ID ? { eas: { projectId: EAS_PROJECT_ID } } : {}),
   },
 });

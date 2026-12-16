@@ -5,7 +5,7 @@ import { Stack, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import * as React from 'react';
 import { useEffect } from 'react';
-import { StyleSheet } from 'react-native';
+import { AppState, Platform, StyleSheet } from 'react-native';
 import FlashMessage from 'react-native-flash-message';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
@@ -15,8 +15,9 @@ import { CommutesRepo, initDatabase, SettingsRepo } from '@/db';
 import { APIProvider } from '@/lib/api';
 import { getTodayDateString } from '@/lib/currency';
 import { loadSelectedTheme } from '@/lib/hooks/use-selected-theme';
-import { setupNotificationChannelsAndCategories } from '@/lib/notifications';
+import { ACTION_LOG_COMMUTE, setupNotificationChannelsAndCategories, syncCommuteReminders } from '@/lib/notifications';
 import { OverlayManager } from '@/lib/overlay';
+import { useRideLedgerStore } from '@/lib/rideledger-store';
 // Import global CSS file
 import '../global.css';
 
@@ -45,44 +46,65 @@ export default function RootLayout() {
   const router = useRouter();
 
   useEffect(() => {
-    setupNotificationChannelsAndCategories();
-
-    // Listen for notification taps and actionable responses
-    const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
-      const data = response.notification.request.content.data;
-      if (data?.route) {
-        router.push(data.route as any);
+    let active = true;
+    let handledResponse: string | undefined;
+    let activeDate = getTodayDateString();
+    const refreshDate = () => {
+      const today = getTodayDateString();
+      if (today !== activeDate) {
+        activeDate = today;
+        useRideLedgerStore.getState().triggerRefresh();
       }
+    };
+    const timer = setInterval(refreshDate, 60_000);
+    const appState = AppState.addEventListener('change', (state) => {
+      if (state === 'active')
+        refreshDate();
     });
 
-    // Edge Case EC-A1/A2: If today is already recorded, dismiss lingering check-in notification and sync native flag
-    try {
-      const today = getTodayDateString();
-      const todayCommute = CommutesRepo.getCommuteByDate(today);
-      if (todayCommute) {
-        OverlayManager.dismissReminderNotification().catch(() => {});
-        OverlayManager.markTodayLogged(today, true).catch(() => {});
-      }
+    const reportNotificationError = (error: unknown) => console.warn('RideLedger notification setup failed:', error);
+    const openQuickLog = (response: Notifications.NotificationResponse | null) => {
+      const request = response?.notification.request;
+      if (!active || !request || handledResponse === request.identifier || request.content.data?.route !== '/quick-log')
+        return;
+      if (response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER && response.actionIdentifier !== ACTION_LOG_COMMUTE)
+        return;
+      handledResponse = request.identifier;
+      router.navigate('/quick-log');
+      void Notifications.clearLastNotificationResponseAsync().catch(reportNotificationError);
+    };
 
-      // Sync working days schedule to native overlay receiver
-      const settings = SettingsRepo.getSettings();
-      if (settings?.working_days && settings.working_days.length > 0) {
-        OverlayManager.setWorkingDays(settings.working_days).catch(() => {});
-      }
-    }
-    catch (e) {
-      console.warn('Error syncing commute/settings status on launch:', e);
+    const subscription = Platform.OS === 'web' ? undefined : Notifications.addNotificationResponseReceivedListener(openQuickLog);
+    if (Platform.OS !== 'web') {
+      void Notifications.getLastNotificationResponseAsync().then(openQuickLog).catch(reportNotificationError);
+      void setupNotificationChannelsAndCategories().then(async () => {
+        const today = getTodayDateString();
+        await OverlayManager.markTodayLogged(today, CommutesRepo.getCommuteByDate(today) !== null);
+        await syncCommuteReminders(SettingsRepo.getSettings());
+      }).catch(reportNotificationError);
     }
 
-    return () => subscription.remove();
+    return () => {
+      active = false;
+      clearInterval(timer);
+      appState.remove();
+      subscription?.remove();
+    };
   }, [router]);
 
   return (
     <Providers>
       <Stack>
         <Stack.Screen name="(app)" options={{ headerShown: false }} />
+        <Stack.Protected guard={__DEV__}>
+          <Stack.Screen name="login" />
+          <Stack.Screen name="onboarding" />
+          <Stack.Screen name="feed/[id]" />
+          <Stack.Screen name="feed/add-post" />
+        </Stack.Protected>
         <Stack.Screen
           name="quick-log"
+          dangerouslySingular
           options={{ presentation: 'modal', headerShown: false }}
         />
         <Stack.Screen

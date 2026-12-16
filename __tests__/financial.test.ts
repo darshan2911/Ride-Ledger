@@ -1,4 +1,4 @@
-import { formatPaise, paiseToRupees, rupeesToPaise } from '../src/lib/currency';
+import { formatPaise, isLedgerDate, paiseToRupees, parseRupeesToPaise, rupeesToPaise } from '../src/lib/currency';
 
 describe('Financial Utilities & Math', () => {
   test('converts rupees to paise accurately', () => {
@@ -8,6 +8,25 @@ describe('Financial Utilities & Math', () => {
     expect(rupeesToPaise('120.50')).toBe(12050);
     expect(rupeesToPaise(0)).toBe(0);
     expect(rupeesToPaise(-10)).toBe(0);
+  });
+
+  test('validates a complete rupee amount before converting it to integer paise', () => {
+    expect(parseRupeesToPaise(' ₹60')).toBeNull();
+    expect(parseRupeesToPaise('60abc')).toBeNull();
+    expect(parseRupeesToPaise('')).toBeNull();
+    expect(parseRupeesToPaise('Infinity')).toBeNull();
+    expect(parseRupeesToPaise('2.345')).toBeNull();
+    expect(parseRupeesToPaise('0.01')).toBe(1);
+    expect(parseRupeesToPaise('.5')).toBe(50);
+    expect(parseRupeesToPaise('0')).toBe(0);
+    expect(parseRupeesToPaise('90071992547409.92')).toBeNull();
+  });
+
+  test('validates actual calendar dates', () => {
+    expect(isLedgerDate('2024-02-29')).toBe(true);
+    expect(isLedgerDate('2025-02-29')).toBe(false);
+    expect(isLedgerDate('2026-2-01')).toBe(false);
+    expect(isLedgerDate('2026-04-31')).toBe(false);
   });
 
   test('converts paise to rupees accurately', () => {

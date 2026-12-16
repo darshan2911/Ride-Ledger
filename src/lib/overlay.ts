@@ -43,6 +43,17 @@ export const OverlayManager = {
     }
   },
 
+  async openExactAlarmSettings(): Promise<boolean> {
+    if (Platform.OS !== 'android' || !RideLedgerOverlay?.openExactAlarmSettings)
+      return false;
+    try {
+      return await RideLedgerOverlay.openExactAlarmSettings();
+    }
+    catch {
+      return false;
+    }
+  },
+
   /**
    * Schedules the daily exact alarm at the given hour and minute.
    * Rescheduled across reboots via native BOOT_COMPLETED receiver.

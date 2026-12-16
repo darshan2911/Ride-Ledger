@@ -29,10 +29,12 @@ jobs:
 
     steps:
       - name: 📦 Download EAS APK
-        run: wget ${{ github.event.inputs.apk-url }} -O ./app-release.apk
+        env:
+          RIDELEDGER_TEST_APK_URL: ${{ inputs.apk-url }}
+        run: wget -O ./app-release.apk -- "$RIDELEDGER_TEST_APK_URL"
 
       - name: Upload Test APK
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: test-apk
           path: ./app-release.apk
@@ -52,7 +54,7 @@ jobs:
         run: npm run install-maestro # # We use npm because we don't need to install deps again
 
       - name: Download Test APK
-        uses: actions/download-artifact@v3
+        uses: actions/download-artifact@v4
         with:
           name: test-apk
           path: ${{ github.workspace }}
@@ -94,17 +96,18 @@ jobs:
           profile: Nexus 6
           script: |
             adb install "${{ github.workspace }}/app-release.apk"
-            $HOME/.maestro/bin/maestro test .maestro/ --env=APP_ID=com.obytes.staging  --format junit
+            TEST_APP_ID="$(apkanalyzer manifest application-id "${{ github.workspace }}/app-release.apk")"
+            "$HOME/.maestro/bin/maestro" test .maestro/ --env="APP_ID=$TEST_APP_ID" --format junit
 
       - name: Upload artifacts
         if: always()
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: e2e-test-logs
           path: ~/.maestro/tests/**/*
 
       - name: Store tests result
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: e2e_android_report
           path: |

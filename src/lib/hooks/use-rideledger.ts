@@ -71,7 +71,7 @@ export function useCommuteHistory(filter?: {
   endDate?: string;
   ownerId?: string;
   commuteType?: CommuteType | 'all';
-  paymentStatus?: PaymentStatus | 'all';
+  paymentStatus?: PaymentStatus | 'all' | 'pending';
   search?: string;
 }): { commutes: CommuteDayWithTrips[]; refresh: () => void } {
   const refreshIndex = useRideLedgerStore(s => s.refreshIndex);

@@ -6,7 +6,7 @@ import type {
   PaymentStatus,
   TripType,
 } from '../types';
-import { getTodayDateString } from '@/lib/currency';
+import { getTodayDateString, isLedgerDate } from '@/lib/currency';
 import { OverlayManager } from '@/lib/overlay';
 import { getDatabase, recordAuditLog } from '../database';
 
@@ -21,6 +21,91 @@ export type LogCommuteInput = {
   }[];
 };
 
+function saveCommute(db: ReturnType<typeof getDatabase>, input: LogCommuteInput, existing: CommuteDayWithTrips | null) {
+  if (!isLedgerDate(input.date) || input.date > getTodayDateString())
+    throw new Error('Choose today or a valid past date.');
+
+  const trips = input.commute_type === 'carpool' ? input.trips ?? [] : [];
+  if (input.commute_type === 'carpool' && (trips.length === 0 || new Set(trips.map(trip => trip.trip_type)).size !== trips.length))
+    throw new Error('Choose at least one trip and record each direction once.');
+  if (trips.some(trip => !Number.isSafeInteger(trip.fare_paise) || trip.fare_paise < 0))
+    throw new Error('Enter a valid fare for each trip.');
+
+  const now = new Date().toISOString();
+  const dayId = existing?.id ?? `day-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const notes = input.notes?.trim() || null;
+
+  if (existing) {
+    for (const previous of existing.trips) {
+      const replacement = trips.find(trip => trip.trip_type === previous.trip_type);
+      if (previous.allocated_paise > 0 && (
+        !replacement || (replacement.owner_id ?? null) !== (previous.owner_id ?? null)
+        || replacement.fare_paise < previous.allocated_paise
+      )) {
+        throw new Error('This trip has a recorded payment. Correct the payment in the driver ledger before removing the trip, changing its driver, or reducing its fare below the paid amount.');
+      }
+      if (!replacement)
+        db.runSync('DELETE FROM commute_trips WHERE id = ?', [previous.id]);
+    }
+    db.runSync('UPDATE commute_days SET commute_type = ?, notes = ?, updated_at = ? WHERE id = ?', [input.commute_type, notes, now, dayId]);
+  }
+  else {
+    db.runSync(
+      `INSERT INTO commute_days (id, date, commute_type, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [dayId, input.date, input.commute_type, notes, now, now],
+    );
+  }
+
+  for (const trip of trips) {
+    const previous = existing?.trips.find(item => item.trip_type === trip.trip_type);
+    if (previous) {
+      db.runSync('UPDATE commute_trips SET owner_id = ?, fare_paise = ?, updated_at = ? WHERE id = ?', [trip.owner_id ?? null, trip.fare_paise, now, previous.id]);
+    }
+    else {
+      const tripId = `trip-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      db.runSync(
+        `INSERT INTO commute_trips (id, commute_day_id, owner_id, trip_type, fare_paise, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [tripId, dayId, trip.owner_id ?? null, trip.trip_type, trip.fare_paise, now, now],
+      );
+    }
+  }
+
+  recordAuditLog('commute_days', dayId, existing ? 'update' : 'create', existing, { ...input, notes, id: dayId });
+}
+
+function summarizeDay(day: CommuteDay, trips: CommuteTripDetail[]): CommuteDayWithTrips {
+  const total_fare_paise = trips.reduce((sum, trip) => sum + trip.fare_paise, 0);
+  const total_allocated_paise = trips.reduce((sum, trip) => sum + trip.allocated_paise, 0);
+  let payment_status: PaymentStatus = 'unpaid';
+  if (day.commute_type !== 'carpool' || total_allocated_paise >= total_fare_paise)
+    payment_status = 'paid';
+  else if (total_allocated_paise > 0)
+    payment_status = 'partially_paid';
+
+  return { ...day, trips, total_fare_paise, total_allocated_paise, payment_status };
+}
+
+const tripDetailsSql = `
+  SELECT
+    t.*,
+    o.name as owner_name,
+    COALESCE(SUM(pa.allocated_amount_paise), 0) as allocated_paise,
+    (t.fare_paise - COALESCE(SUM(pa.allocated_amount_paise), 0)) as remaining_paise,
+    CASE
+      WHEN t.fare_paise = 0 THEN 'paid'
+      WHEN COALESCE(SUM(pa.allocated_amount_paise), 0) = 0 THEN 'unpaid'
+      WHEN COALESCE(SUM(pa.allocated_amount_paise), 0) < t.fare_paise THEN 'partially_paid'
+      ELSE 'paid'
+    END as payment_status
+  FROM commute_trips t
+  LEFT JOIN carpool_owners o ON o.id = t.owner_id
+  LEFT JOIN payment_allocations pa ON pa.commute_trip_id = t.id
+`;
+
+const tripOrderSql = 'GROUP BY t.id ORDER BY CASE WHEN t.trip_type = \'morning\' THEN 1 ELSE 2 END';
+
 export const CommutesRepo = {
   getCommuteByDate(date: string): CommuteDayWithTrips | null {
     const db = getDatabase();
@@ -28,90 +113,18 @@ export const CommutesRepo = {
     if (!day)
       return null;
 
-    const tripsSql = `
-      SELECT
-        t.*,
-        o.name as owner_name,
-        COALESCE(SUM(pa.allocated_amount_paise), 0) as allocated_paise,
-        (t.fare_paise - COALESCE(SUM(pa.allocated_amount_paise), 0)) as remaining_paise,
-        CASE
-          WHEN t.fare_paise = 0 THEN 'paid'
-          WHEN COALESCE(SUM(pa.allocated_amount_paise), 0) = 0 THEN 'unpaid'
-          WHEN COALESCE(SUM(pa.allocated_amount_paise), 0) < t.fare_paise THEN 'partially_paid'
-          ELSE 'paid'
-        END as payment_status
-      FROM commute_trips t
-      LEFT JOIN carpool_owners o ON o.id = t.owner_id
-      LEFT JOIN payment_allocations pa ON pa.commute_trip_id = t.id
-      WHERE t.commute_day_id = ?
-      GROUP BY t.id
-      ORDER BY CASE WHEN t.trip_type = 'morning' THEN 1 ELSE 2 END
-    `;
-
-    const trips = db.getAllSync<CommuteTripDetail>(tripsSql, [day.id]);
-    const total_fare_paise = trips.reduce((sum, t) => sum + t.fare_paise, 0);
-    const total_allocated_paise = trips.reduce((sum, t) => sum + t.allocated_paise, 0);
-
-    let payment_status: PaymentStatus = 'unpaid';
-    if (day.commute_type !== 'carpool' || total_fare_paise === 0 || total_allocated_paise >= total_fare_paise) {
-      payment_status = 'paid';
-    }
-    else if (total_allocated_paise > 0) {
-      payment_status = 'partially_paid';
-    }
-
-    return {
-      ...day,
-      trips,
-      total_fare_paise,
-      total_allocated_paise,
-      payment_status,
-    };
+    const trips = db.getAllSync<CommuteTripDetail>(
+      `${tripDetailsSql} WHERE t.commute_day_id = ? ${tripOrderSql}`,
+      [day.id],
+    );
+    return summarizeDay(day, trips);
   },
 
   logCommute(input: LogCommuteInput): CommuteDayWithTrips {
     const db = getDatabase();
-    const now = new Date().toISOString();
-    let result: CommuteDayWithTrips;
-
+    let result: CommuteDayWithTrips | undefined;
     db.withTransactionSync(() => {
-      // Check if entry already exists for this date
-      const existing = db.getFirstSync<CommuteDay>('SELECT * FROM commute_days WHERE date = ?', [input.date]);
-
-      let dayId: string;
-      if (existing) {
-        dayId = existing.id;
-        db.runSync(
-          'UPDATE commute_days SET commute_type = ?, notes = ?, updated_at = ? WHERE id = ?',
-          [input.commute_type, input.notes?.trim() || null, now, dayId],
-        );
-
-        // Delete existing trips and their allocations if replacing
-        db.runSync('DELETE FROM commute_trips WHERE commute_day_id = ?', [dayId]);
-        recordAuditLog('commute_days', dayId, 'update', existing, { ...existing, ...input });
-      }
-      else {
-        dayId = `day-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        db.runSync(
-          `INSERT INTO commute_days (id, date, commute_type, notes, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          [dayId, input.date, input.commute_type, input.notes?.trim() || null, now, now],
-        );
-        recordAuditLog('commute_days', dayId, 'create', null, { id: dayId, ...input });
-      }
-
-      // If carpool, insert trips
-      if (input.commute_type === 'carpool' && input.trips && input.trips.length > 0) {
-        for (const trip of input.trips) {
-          const tripId = `trip-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-          db.runSync(
-            `INSERT INTO commute_trips (id, commute_day_id, owner_id, trip_type, fare_paise, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [tripId, dayId, trip.owner_id || null, trip.trip_type, trip.fare_paise, now, now],
-          );
-        }
-      }
-
+      saveCommute(db, input, this.getCommuteByDate(input.date));
       result = this.getCommuteByDate(input.date)!;
     });
 
@@ -130,6 +143,8 @@ export const CommutesRepo = {
     db.withTransactionSync(() => {
       const existing = db.getFirstSync<CommuteDay>('SELECT * FROM commute_days WHERE id = ?', [id]);
       if (existing) {
+        if (this.getCommuteByDate(existing.date)!.total_allocated_paise > 0)
+          throw new Error('This commute has a recorded payment. Correct the payment in the driver ledger before deleting the commute.');
         deletedDate = existing.date;
         db.runSync('DELETE FROM commute_days WHERE id = ?', [id]);
         recordAuditLog('commute_days', id, 'delete', existing, null);
@@ -146,12 +161,13 @@ export const CommutesRepo = {
     endDate?: string;
     ownerId?: string;
     commuteType?: CommuteType | 'all';
-    paymentStatus?: PaymentStatus | 'all';
+    paymentStatus?: PaymentStatus | 'all' | 'pending';
     search?: string;
+    limit?: number;
   }): CommuteDayWithTrips[] {
     const db = getDatabase();
     let sql = `
-      SELECT DISTINCT d.id
+      SELECT DISTINCT d.*
       FROM commute_days d
       LEFT JOIN commute_trips t ON t.commute_day_id = d.id
       LEFT JOIN carpool_owners o ON o.id = t.owner_id
@@ -176,65 +192,36 @@ export const CommutesRepo = {
       params.push(filter.ownerId);
     }
     if (filter?.search) {
-      sql += ' AND (d.notes LIKE ? OR o.name LIKE ?)';
-      params.push(`%${filter.search}%`, `%${filter.search}%`);
+      const search = `%${filter.search}%`;
+      sql += ' AND (d.notes LIKE ? OR d.date LIKE ? OR o.name LIKE ?)';
+      params.push(search, search, search);
     }
 
     sql += ' ORDER BY d.date DESC';
 
-    const dayIds = db.getAllSync<{ id: string }>(sql, params).map(r => r.id);
-    const results: CommuteDayWithTrips[] = [];
-
-    for (const id of dayIds) {
-      const day = db.getFirstSync<CommuteDay>('SELECT * FROM commute_days WHERE id = ?', [id]);
-      if (!day)
-        continue;
-
-      const tripsSql = `
-        SELECT
-          t.*,
-          o.name as owner_name,
-          COALESCE(SUM(pa.allocated_amount_paise), 0) as allocated_paise,
-          (t.fare_paise - COALESCE(SUM(pa.allocated_amount_paise), 0)) as remaining_paise,
-          CASE
-            WHEN t.fare_paise = 0 THEN 'paid'
-            WHEN COALESCE(SUM(pa.allocated_amount_paise), 0) = 0 THEN 'unpaid'
-            WHEN COALESCE(SUM(pa.allocated_amount_paise), 0) < t.fare_paise THEN 'partially_paid'
-            ELSE 'paid'
-          END as payment_status
-        FROM commute_trips t
-        LEFT JOIN carpool_owners o ON o.id = t.owner_id
-        LEFT JOIN payment_allocations pa ON pa.commute_trip_id = t.id
-        WHERE t.commute_day_id = ?
-        GROUP BY t.id
-        ORDER BY CASE WHEN t.trip_type = 'morning' THEN 1 ELSE 2 END
-      `;
-      const trips = db.getAllSync<CommuteTripDetail>(tripsSql, [day.id]);
-      const total_fare_paise = trips.reduce((sum, t) => sum + t.fare_paise, 0);
-      const total_allocated_paise = trips.reduce((sum, t) => sum + t.allocated_paise, 0);
-
-      let payment_status: PaymentStatus = 'unpaid';
-      if (day.commute_type !== 'carpool' || total_fare_paise === 0 || total_allocated_paise >= total_fare_paise) {
-        payment_status = 'paid';
-      }
-      else if (total_allocated_paise > 0) {
-        payment_status = 'partially_paid';
-      }
-
-      if (filter?.paymentStatus && filter.paymentStatus !== 'all' && payment_status !== filter.paymentStatus) {
-        continue;
-      }
-
-      results.push({
-        ...day,
-        trips,
-        total_fare_paise,
-        total_allocated_paise,
-        payment_status,
-      });
+    if (filter?.limit !== undefined && (!filter.paymentStatus || filter.paymentStatus === 'all')) {
+      sql += ' LIMIT ?';
+      params.push(filter.limit);
     }
 
-    return results;
+    const days = db.getAllSync<CommuteDay>(sql, params);
+    if (days.length === 0)
+      return [];
+    const trips = db.getAllSync<CommuteTripDetail>(
+      `${tripDetailsSql} WHERE t.commute_day_id IN (SELECT id FROM (${sql})) ${tripOrderSql}`,
+      params,
+    );
+    const tripsByDay = new Map<string, CommuteTripDetail[]>();
+    for (const trip of trips) {
+      const group = tripsByDay.get(trip.commute_day_id) ?? [];
+      group.push(trip);
+      tripsByDay.set(trip.commute_day_id, group);
+    }
+
+    const results = days.map(day => summarizeDay(day, tripsByDay.get(day.id) ?? []));
+    const filtered = results.filter(day => !filter?.paymentStatus || filter.paymentStatus === 'all'
+      || (filter.paymentStatus === 'pending' ? day.payment_status !== 'paid' : filter.paymentStatus === day.payment_status));
+    return filter?.limit === undefined ? filtered : filtered.slice(0, filter.limit);
   },
 
   getCalendarRange(
@@ -278,7 +265,7 @@ export const CommutesRepo = {
 
     // Settings for working days & tracking start date
     const settings = db.getFirstSync<{ working_days: string; tracking_start_date?: string | null }>(
-      'SELECT working_days, tracking_start_date FROM app_settings WHERE id = "default"',
+      `SELECT working_days, tracking_start_date FROM app_settings WHERE id = 'default'`,
     );
     const workingDays = (settings?.working_days || '1,2,3,4,5').split(',').map(Number);
     const trackingStartDate = settings?.tracking_start_date || todayStr;
@@ -315,14 +302,19 @@ export const CommutesRepo = {
     trips?: { trip_type: TripType; owner_id?: string | null; fare_paise: number }[],
     notes?: string,
   ) {
-    for (const date of dates) {
-      this.logCommute({
-        date,
-        commute_type: commuteType,
-        trips,
-        notes,
-      });
-    }
+    const db = getDatabase();
+    let savedCount = 0;
+    db.withTransactionSync(() => {
+      for (const date of new Set(dates)) {
+        if (date >= getTodayDateString())
+          throw new Error('Bulk logging is for past dates.');
+        if (this.getCommuteByDate(date))
+          continue;
+        saveCommute(db, { date, commute_type: commuteType, trips, notes }, null);
+        savedCount++;
+      }
+    });
+    return savedCount;
   },
 
   clearAllCommutesAndPayments() {
@@ -332,7 +324,9 @@ export const CommutesRepo = {
       db.runSync('DELETE FROM payments');
       db.runSync('DELETE FROM commute_trips');
       db.runSync('DELETE FROM commute_days');
-      db.runSync('DELETE FROM audit_logs WHERE entity_type IN ("commute_days", "commute_trips", "payments", "payment_allocations")');
+      db.runSync(`DELETE FROM audit_logs WHERE entity_type IN ('commute_days', 'commute_trips', 'payments', 'payment_allocations')`);
+      db.runSync('UPDATE app_settings SET tracking_start_date = ? WHERE id = \'default\'', [getTodayDateString()]);
     });
+    void OverlayManager.markTodayLogged(getTodayDateString(), false);
   },
 };

@@ -13,24 +13,24 @@ import * as React from 'react';
 import { useState } from 'react';
 import {
   Alert,
-  ScrollView,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { showMessage } from 'react-native-flash-message';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-
+import { ChoiceChip } from '@/components/ui/choice-chip';
 import { CommuteBadge } from '@/components/ui/commute-badge';
-import { FocusAwareStatusBar } from '@/components/ui/focus-aware-status-bar';
+
+import { IconAction, Screen, ScreenHeader, ScreenScroll } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
-import { OwnersRepo } from '@/db';
+import { OwnersRepo, PaymentsRepo } from '@/db';
 import { formatDateWithDay, formatPaise } from '@/lib/currency';
+import { useCompactContent } from '@/lib/hooks/use-compact-content';
 import { useOwner, useOwnerPayments, useOwnerTrips } from '@/lib/hooks/use-rideledger';
 import { useRideLedgerStore } from '@/lib/rideledger-store';
 
 export default function OwnerDetailsScreen() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
+  const compact = useCompactContent();
   const params = useLocalSearchParams<{ id: string }>();
   const { owner } = useOwner(params.id);
   const triggerRefresh = useRideLedgerStore(s => s.triggerRefresh);
@@ -44,20 +44,50 @@ export default function OwnerDetailsScreen() {
 
   if (!owner) {
     return (
-      <View
-        style={{ paddingTop: insets.top }}
-        className="flex-1 items-center justify-center bg-neutral-50 p-5 dark:bg-neutral-950"
-      >
-        <Text className="text-base text-neutral-500">Carpool owner not found.</Text>
-        <TouchableOpacity
-          onPress={() => router.back()}
-          className="mt-4 rounded-xl bg-primary-600 px-4 py-2"
-        >
-          <Text className="font-bold text-white">Go Back</Text>
-        </TouchableOpacity>
-      </View>
+      <Screen>
+        <ScreenHeader title="Driver unavailable" />
+        <ScreenScroll contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}>
+          <Text className="text-center text-sm text-neutral-700 dark:text-neutral-300">Open the driver list to choose an account.</Text>
+          <TouchableOpacity onPress={() => router.replace('/owners')} accessibilityRole="button" className="mt-4 min-h-12 justify-center rounded-xl bg-primary-600 px-4">
+            <Text className="text-center font-semibold text-white">View drivers</Text>
+          </TouchableOpacity>
+        </ScreenScroll>
+      </Screen>
     );
   }
+
+  const availableCredit = payments.reduce((sum, payment) => sum + payment.amount_paise - payment.allocated_paise, 0);
+
+  const removePayment = (id: string, amount: number) => {
+    Alert.alert(
+      'Remove payment record?',
+      `The ${formatPaise(amount)} entry will be removed and its trip balances will reopen. This only changes RideLedger.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Remove payment', style: 'destructive', onPress: () => {
+          try {
+            PaymentsRepo.deletePayment(id);
+            triggerRefresh();
+            showMessage({ message: 'Payment record removed', type: 'success' });
+          }
+          catch {
+            Alert.alert('Could not remove payment', 'Please try again.');
+          }
+        } },
+      ],
+    );
+  };
+
+  const applyCredit = () => {
+    try {
+      const amount = PaymentsRepo.applyAvailableCredit(owner.id);
+      triggerRefresh();
+      showMessage({ message: `${formatPaise(amount)} in credit applied to oldest unpaid trips`, type: 'success' });
+    }
+    catch {
+      Alert.alert('Could not apply credit', 'Please try again.');
+    }
+  };
 
   const handleToggleArchive = () => {
     Alert.alert(
@@ -89,48 +119,31 @@ export default function OwnerDetailsScreen() {
   };
 
   return (
-    <View
-      style={{ paddingTop: insets.top }}
-      className="flex-1 bg-neutral-50 dark:bg-neutral-950"
-    >
-      <FocusAwareStatusBar />
+    <Screen>
 
-      {/* Header */}
-      <View className="flex-row items-center justify-between border-b border-neutral-200 bg-white px-5 py-4 dark:border-neutral-800 dark:bg-neutral-900">
+      <ScreenHeader
+        title={owner.name}
+        subtitle={owner.is_active ? 'Driver ledger' : 'Archived driver'}
+        leading={<IconAction label="Go back" icon={<ArrowLeft size={20} color="#737373" />} onPress={() => router.canGoBack() ? router.back() : router.replace('/owners')} />}
+        trailing={<IconAction label="Edit driver" icon={<Edit2 size={18} color="#737373" />} onPress={() => router.push(`/owners/edit?id=${owner.id}`)} />}
+      />
+
+      <ScreenScroll>
         <TouchableOpacity
-          onPress={() => router.back()}
-          className="rounded-full bg-neutral-100 p-2 dark:bg-neutral-800"
+          onPress={handleToggleArchive}
+          accessibilityRole="button"
+          className="mb-3 min-h-12 flex-row items-center gap-2 self-start rounded-xl bg-neutral-100 px-3 dark:bg-neutral-800"
         >
-          <ArrowLeft size={18} color="#71717a" />
+          <Archive size={18} color="#737373" />
+          <Text className="shrink text-sm font-semibold text-neutral-700 dark:text-neutral-200">
+            {owner.is_active ? 'Archive driver' : 'Restore driver'}
+          </Text>
         </TouchableOpacity>
-
-        <Text className="text-lg font-bold text-neutral-900 dark:text-white">
-          {owner.name}
-          ’s Account
-        </Text>
-
-        <View className="flex-row items-center gap-1.5">
-          <TouchableOpacity
-            onPress={() => router.push(`/owners/edit?id=${owner.id}`)}
-            className="rounded-full bg-neutral-100 p-2 dark:bg-neutral-800"
-          >
-            <Edit2 size={16} color="#71717a" />
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={handleToggleArchive}
-            className="rounded-full bg-neutral-100 p-2 dark:bg-neutral-800"
-          >
-            <Archive size={16} color={owner.is_active === 1 ? '#71717a' : '#16a34a'} />
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      <ScrollView className="flex-1 px-5 py-4" showsVerticalScrollIndicator={false}>
         {/* Outstanding Balance Banner */}
-        <View className="rounded-3xl border border-neutral-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
-          <View className="flex-row items-center justify-between">
-            <Text className="text-xs font-semibold tracking-wider text-neutral-500 uppercase">
-              Outstanding Balance
+        <View className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+          <View className={`gap-2 ${compact ? 'items-start' : 'flex-row items-center justify-between'}`}>
+            <Text className="mr-2 shrink text-sm font-semibold text-neutral-700 dark:text-neutral-300">
+              {owner.outstanding_balance_paise < 0 ? 'Credit balance' : 'Balance due'}
             </Text>
             {owner.unpaid_trips_count > 0
               ? (
@@ -159,41 +172,46 @@ export default function OwnerDetailsScreen() {
                 : 'text-neutral-900 dark:text-white'
             }`}
           >
-            {formatPaise(owner.outstanding_balance_paise)}
+            {formatPaise(Math.abs(owner.outstanding_balance_paise))}
           </Text>
 
-          {/* Quick Metrics */}
-          <View className="mt-5 flex-row border-t border-neutral-100 pt-4 dark:border-neutral-800">
-            <View className="flex-1">
-              <Text className="text-[11px] text-neutral-400 uppercase">Lifetime Charges</Text>
-              <Text className="mt-0.5 text-sm font-bold text-neutral-800 dark:text-neutral-200">
-                {formatPaise(owner.total_charges_paise)}
-              </Text>
-            </View>
-
-            <View className="flex-1">
-              <Text className="text-[11px] text-neutral-400 uppercase">Total Settled</Text>
-              <Text className="mt-0.5 text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                {formatPaise(owner.total_paid_paise)}
-              </Text>
-            </View>
-
-            <View className="flex-1">
-              <Text className="text-[11px] text-neutral-400 uppercase">Last Payment</Text>
-              <Text className="mt-0.5 text-xs font-medium text-neutral-600 dark:text-neutral-300">
-                {owner.last_payment_date ? formatDateWithDay(owner.last_payment_date) : 'Never'}
-              </Text>
-            </View>
+          <View className={`mt-4 gap-3 border-t border-neutral-100 pt-3 dark:border-neutral-800 ${compact ? 'flex-col' : 'flex-row'}`}>
+            {[
+              { label: 'Lifetime charges', value: formatPaise(owner.total_charges_paise) },
+              { label: 'Total paid', value: formatPaise(owner.total_paid_paise) },
+              { label: 'Last payment', value: owner.last_payment_date ? formatDateWithDay(owner.last_payment_date) : 'Never' },
+            ].map(({ label, value }) => (
+              <View key={label} className="flex-1 gap-1">
+                <Text className="text-sm text-neutral-600 dark:text-neutral-400">{label}</Text>
+                <Text className="text-sm font-semibold text-neutral-900 tabular-nums dark:text-neutral-100">{value}</Text>
+              </View>
+            ))}
           </View>
+
+          {availableCredit > 0 && (
+            <View className="mt-4 flex-row flex-wrap items-center justify-between gap-2 rounded-xl bg-neutral-100 px-3 py-2 dark:bg-neutral-800">
+              <Text className="mr-2 flex-1 text-sm text-neutral-700 dark:text-neutral-200">
+                {formatPaise(availableCredit)}
+                {' '}
+                available credit
+              </Text>
+              {owner.unpaid_trips_count > 0 && (
+                <TouchableOpacity onPress={applyCredit} accessibilityRole="button" className="min-h-11 shrink-0 justify-center">
+                  <Text className="text-sm font-semibold text-primary-600 dark:text-primary-300">Apply to trips</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
 
           {/* Record Payment CTA Button */}
           {owner.outstanding_balance_paise > 0 && (
             <TouchableOpacity
               onPress={() => router.push(`/payments/record?ownerId=${owner.id}`)}
-              className="mt-5 flex-row items-center justify-center rounded-2xl bg-emerald-600 py-3.5 shadow-sm active:bg-emerald-700"
+              accessibilityRole="button"
+              className="mt-4 min-h-12 flex-row items-center justify-center rounded-xl bg-emerald-700 px-3 py-2 active:bg-emerald-800"
             >
               <CreditCard size={18} color="#ffffff" />
-              <Text className="ml-2 text-sm font-bold text-white">
+              <Text className="ml-2 shrink text-center text-sm font-bold text-white">
                 Record Payment (
                 {formatPaise(owner.outstanding_balance_paise)}
                 )
@@ -219,64 +237,14 @@ export default function OwnerDetailsScreen() {
           </View>
         )}
 
-        {/* Tab Selector */}
-        <View className="mt-6 mb-3 flex-row rounded-2xl bg-neutral-200/80 p-1 dark:bg-neutral-800">
-          <TouchableOpacity
-            onPress={() => setActiveTab('unpaid')}
-            className={`flex-1 items-center rounded-xl py-2 ${
-              activeTab === 'unpaid' ? 'bg-white shadow-sm dark:bg-neutral-700' : ''
-            }`}
-          >
-            <Text
-              className={`text-xs font-bold ${
-                activeTab === 'unpaid'
-                  ? 'text-primary-600 dark:text-primary-300'
-                  : 'text-neutral-600 dark:text-neutral-400'
-              }`}
-            >
-              Unpaid (
-              {unpaidTrips.length + partiallyPaidTrips.length}
-              )
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={() => setActiveTab('all')}
-            className={`flex-1 items-center rounded-xl py-2 ${
-              activeTab === 'all' ? 'bg-white shadow-sm dark:bg-neutral-700' : ''
-            }`}
-          >
-            <Text
-              className={`text-xs font-bold ${
-                activeTab === 'all'
-                  ? 'text-primary-600 dark:text-primary-300'
-                  : 'text-neutral-600 dark:text-neutral-400'
-              }`}
-            >
-              All Trips (
-              {allTrips.length}
-              )
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={() => setActiveTab('payments')}
-            className={`flex-1 items-center rounded-xl py-2 ${
-              activeTab === 'payments' ? 'bg-white shadow-sm dark:bg-neutral-700' : ''
-            }`}
-          >
-            <Text
-              className={`text-xs font-bold ${
-                activeTab === 'payments'
-                  ? 'text-primary-600 dark:text-primary-300'
-                  : 'text-neutral-600 dark:text-neutral-400'
-              }`}
-            >
-              Payments (
-              {payments.length}
-              )
-            </Text>
-          </TouchableOpacity>
+        <View className="mt-5 mb-3 flex-row flex-wrap gap-2" accessibilityRole="tablist">
+          {([
+            { id: 'unpaid', label: `Unpaid (${unpaidTrips.length + partiallyPaidTrips.length})` },
+            { id: 'all', label: `All trips (${allTrips.length})` },
+            { id: 'payments', label: `Payments (${payments.length})` },
+          ] as const).map(({ id, label }) => (
+            <ChoiceChip key={id} role="tab" label={label} selected={activeTab === id} onPress={() => setActiveTab(id)} />
+          ))}
         </View>
 
         {/* Tab 1: Unpaid Trips */}
@@ -302,9 +270,9 @@ export default function OwnerDetailsScreen() {
                   [...unpaidTrips, ...partiallyPaidTrips].map(t => (
                     <View
                       key={t.id}
-                      className="flex-row items-center justify-between rounded-2xl border border-neutral-200 bg-white p-3.5 dark:border-neutral-800 dark:bg-neutral-900"
+                      className={`gap-2 rounded-2xl border border-neutral-200 bg-white p-3.5 dark:border-neutral-800 dark:bg-neutral-900 ${compact ? 'items-start' : 'flex-row items-center justify-between'}`}
                     >
-                      <View className="flex-row items-center">
+                      <View className="mr-2 flex-1 flex-row items-center">
                         <View
                           className={`rounded-xl p-2 ${
                             t.trip_type === 'morning' ? 'bg-amber-50 dark:bg-amber-950/40' : 'bg-indigo-50 dark:bg-indigo-950/40'
@@ -318,7 +286,7 @@ export default function OwnerDetailsScreen() {
                                 <Moon size={16} color="#6366F1" />
                               )}
                         </View>
-                        <View className="ml-3">
+                        <View className="mr-2 ml-3 flex-1">
                           <Text className="text-xs font-bold text-neutral-900 dark:text-white">
                             {formatDateWithDay(t.date)}
                           </Text>
@@ -348,9 +316,9 @@ export default function OwnerDetailsScreen() {
             {allTrips.map(t => (
               <View
                 key={t.id}
-                className="flex-row items-center justify-between rounded-2xl border border-neutral-200 bg-white p-3.5 dark:border-neutral-800 dark:bg-neutral-900"
+                className={`gap-2 rounded-2xl border border-neutral-200 bg-white p-3.5 dark:border-neutral-800 dark:bg-neutral-900 ${compact ? 'items-start' : 'flex-row items-center justify-between'}`}
               >
-                <View className="flex-row items-center">
+                <View className="mr-2 flex-1 flex-row items-center">
                   <View
                     className={`rounded-xl p-2 ${
                       t.trip_type === 'morning' ? 'bg-amber-50 dark:bg-amber-950/40' : 'bg-indigo-50 dark:bg-indigo-950/40'
@@ -364,7 +332,7 @@ export default function OwnerDetailsScreen() {
                           <Moon size={16} color="#6366F1" />
                         )}
                   </View>
-                  <View className="ml-3">
+                  <View className="mr-2 ml-3 flex-1">
                     <Text className="text-xs font-bold text-neutral-900 dark:text-white">
                       {formatDateWithDay(t.date)}
                     </Text>
@@ -398,7 +366,7 @@ export default function OwnerDetailsScreen() {
                       key={p.id}
                       className="rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900"
                     >
-                      <View className="flex-row items-center justify-between">
+                      <View className="flex-row flex-wrap items-center justify-between gap-2">
                         <View className="flex-row items-center">
                           <CreditCard size={16} color="#16a34a" />
                           <Text className="ml-2 text-sm font-bold text-neutral-900 dark:text-white">
@@ -410,7 +378,7 @@ export default function OwnerDetailsScreen() {
                         </Text>
                       </View>
 
-                      <View className="mt-2 flex-row items-center justify-between border-t border-neutral-100 pt-2 dark:border-neutral-800">
+                      <View className="mt-2 flex-row flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-2 dark:border-neutral-800">
                         <Text className="text-[11px] text-neutral-500 uppercase">
                           Method:
                           {' '}
@@ -419,17 +387,23 @@ export default function OwnerDetailsScreen() {
                         <Text className="text-[11px] text-purple-600">
                           {p.allocations_count}
                           {' '}
-                          trip(s) settled
+                          trip(s) credited
                         </Text>
                       </View>
+                      <TouchableOpacity
+                        onPress={() => removePayment(p.id, p.amount_paise)}
+                        accessibilityRole="button"
+                        className="mt-1 min-h-11 justify-center self-start"
+                      >
+                        <Text className="text-xs font-semibold text-red-700 dark:text-red-300">Remove payment record</Text>
+                      </TouchableOpacity>
                     </View>
                   ))
                 )}
           </View>
         )}
 
-        <View className="h-24" />
-      </ScrollView>
-    </View>
+      </ScreenScroll>
+    </Screen>
   );
 }

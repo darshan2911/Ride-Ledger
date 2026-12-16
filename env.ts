@@ -36,9 +36,9 @@ const PACKAGES = {
 } as const;
 
 const SCHEMES = {
-  development: 'RideLedger',
-  preview: 'RideLedger.preview',
-  production: 'RideLedger',
+  development: 'rideledger',
+  preview: 'rideledger.preview',
+  production: 'rideledger',
 } as const;
 
 const NAME = 'RideLedger';

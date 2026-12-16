@@ -1,4 +1,3 @@
-/* eslint-disable better-tailwindcss/no-unknown-classes */
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import type { PressableProps } from 'react-native';
 import type { SvgProps } from 'react-native-svg';
@@ -8,7 +7,7 @@ import {
 } from '@gorhom/bottom-sheet';
 import { FlashList } from '@shopify/flash-list';
 import * as React from 'react';
-import { Platform, Pressable, View } from 'react-native';
+import { Platform, Pressable, useWindowDimensions, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { tv } from 'tailwind-variants';
 
@@ -22,9 +21,9 @@ import { Text } from './text';
 const selectTv = tv({
   slots: {
     container: 'mb-4',
-    label: 'text-grey-100 mb-1 text-lg dark:text-neutral-100',
+    label: 'mb-1 text-sm font-semibold text-neutral-700 dark:text-neutral-200',
     input:
-      'border-grey-50 mt-0 flex-row items-center justify-center rounded-xl border-[0.5px] p-3 dark:border-neutral-500 dark:bg-neutral-800',
+      'min-h-12 flex-row items-center rounded-xl border border-neutral-300 px-3 py-2 dark:border-neutral-500 dark:bg-neutral-800',
     inputValue: 'dark:text-neutral-100',
   },
 
@@ -69,8 +68,9 @@ function keyExtractor(item: OptionType) {
 }
 
 export function Options({ ref, options, onSelect, value, testID }: OptionsProps & { ref?: React.RefObject<BottomSheetModal | null> }) {
-  const height = options.length * 70 + 100;
-  const snapPoints = React.useMemo(() => [height], [height]);
+  const { height } = useWindowDimensions();
+  const sheetHeight = Math.min(height * 0.88, options.length * 64 + 112);
+  const snapPoints = React.useMemo(() => [sheetHeight], [sheetHeight]);
   const { theme } = useUniwind();
   const isDark = theme === 'dark';
 
@@ -118,10 +118,12 @@ const Option = React.memo(
   }) => {
     return (
       <Pressable
-        className="flex-row items-center border-b border-neutral-300 bg-white px-3 py-2 dark:border-neutral-700 dark:bg-neutral-800"
+        className="min-h-12 flex-row items-center border-b border-neutral-300 bg-white px-3 py-2 dark:border-neutral-700 dark:bg-neutral-800"
+        accessibilityRole="radio"
+        accessibilityState={{ checked: selected }}
         {...props}
       >
-        <Text className="flex-1 dark:text-neutral-100">{label}</Text>
+        <Text className="mr-2 flex-1 dark:text-neutral-100">{label}</Text>
         {selected && <Check />}
       </Pressable>
     );
@@ -192,9 +194,13 @@ export function Select(props: SelectProps) {
           className={styles.input()}
           disabled={disabled}
           onPress={modal.present}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityValue={{ text: textValue }}
+          accessibilityState={{ disabled }}
           testID={testID ? `${testID}-trigger` : undefined}
         >
-          <View className="flex-1">
+          <View className="mr-2 flex-1">
             <Text className={styles.inputValue()}>{textValue}</Text>
           </View>
           <CaretDown />
@@ -202,7 +208,8 @@ export function Select(props: SelectProps) {
         {error && (
           <Text
             testID={`${testID}-error`}
-            className="text-sm text-danger-300 dark:text-danger-600"
+            accessibilityLiveRegion="polite"
+            className="text-sm text-danger-700 dark:text-danger-300"
           >
             {error}
           </Text>

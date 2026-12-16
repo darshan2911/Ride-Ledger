@@ -10,20 +10,19 @@ import {
 import * as React from 'react';
 import { useState } from 'react';
 import {
-  ScrollView,
-  TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { FocusAwareStatusBar } from '@/components/ui/focus-aware-status-bar';
+import { IconAction, Screen, ScreenHeader, ScreenScroll } from '@/components/ui/screen';
 import { StatCard } from '@/components/ui/stat-card';
 import { Text } from '@/components/ui/text';
 import { formatPaise, getTodayDateString } from '@/lib/currency';
 import { useAnalytics } from '@/lib/hooks/use-rideledger';
 
 export default function AnalyticsScreen() {
-  const insets = useSafeAreaInsets();
+  const { width, fontScale } = useWindowDimensions();
+  const gridDirection = width / fontScale < 275 ? 'flex-col' : 'flex-row';
   const todayStr = getTodayDateString();
   const [yearMonth, setYearMonth] = useState(todayStr.slice(0, 7)); // YYYY-MM
 
@@ -46,46 +45,33 @@ export default function AnalyticsScreen() {
   });
 
   return (
-    <View
-      style={{ paddingTop: insets.top }}
-      className="flex-1 bg-neutral-50 dark:bg-neutral-950"
-    >
-      <FocusAwareStatusBar />
+    <Screen underTabs>
 
-      {/* Header */}
-      <View className="border-b border-neutral-200 bg-white px-5 py-4 dark:border-neutral-800 dark:bg-neutral-900">
-        <Text className="text-2xl font-black tracking-tight text-neutral-900 dark:text-white">
-          Expense Analytics
-        </Text>
-        <Text className="text-xs text-neutral-500">
-          Monthly breakdown, spending trends & driver share
-        </Text>
-
+      <ScreenHeader title="Expense Analytics" subtitle="Track fares and payments by month.">
         {/* Month Selector */}
         <View className="mt-3 flex-row items-center justify-between">
-          <TouchableOpacity
+          <IconAction
+            label="Previous analytics month"
+            icon={<ChevronLeft size={20} color="#737373" />}
             onPress={prevMonth}
-            className="rounded-full bg-neutral-100 p-2 dark:bg-neutral-800"
-          >
-            <ChevronLeft size={18} color="#71717a" />
-          </TouchableOpacity>
+          />
 
-          <Text className="text-base font-bold text-neutral-900 dark:text-white">
+          <Text className="mx-2 flex-1 text-center text-base font-bold text-neutral-900 dark:text-white">
             {monthLabel}
           </Text>
 
-          <TouchableOpacity
+          <IconAction
+            label="Next analytics month"
+            icon={<ChevronRight size={20} color="#737373" />}
             onPress={nextMonth}
-            className="rounded-full bg-neutral-100 p-2 dark:bg-neutral-800"
-          >
-            <ChevronRight size={18} color="#71717a" />
-          </TouchableOpacity>
+            disabled={yearMonth >= todayStr.slice(0, 7)}
+          />
         </View>
-      </View>
+      </ScreenHeader>
 
-      <ScrollView className="flex-1 px-5 py-4" showsVerticalScrollIndicator={false}>
+      <ScreenScroll>
         {/* Top 2 Metric Cards */}
-        <View className="mb-4 flex-row gap-3">
+        <View className={`mb-4 gap-3 ${gridDirection}`}>
           <View className="flex-1">
             <StatCard
               title="Month Expense"
@@ -108,7 +94,7 @@ export default function AnalyticsScreen() {
         </View>
 
         {/* Year Expense & Outstanding */}
-        <View className="mb-5 flex-row gap-3">
+        <View className={`mb-5 gap-3 ${gridDirection}`}>
           <View className="flex-1">
             <StatCard
               title="Year-to-Date"
@@ -134,7 +120,7 @@ export default function AnalyticsScreen() {
             Morning vs Evening Commute Spend
           </Text>
 
-          <View className="mb-3 flex-row items-center justify-between">
+          <View className="mb-3 flex-row flex-wrap items-center justify-between gap-2">
             <View className="flex-row items-center">
               <View className="rounded-lg bg-amber-50 p-2 dark:bg-amber-950/40">
                 <Sun size={18} color="#d97706" />
@@ -146,7 +132,7 @@ export default function AnalyticsScreen() {
                 <Text className="text-xs text-neutral-400">Home → Office</Text>
               </View>
             </View>
-            <Text className="text-base font-bold text-neutral-900 dark:text-white">
+            <Text className="shrink text-base font-bold text-neutral-900 tabular-nums dark:text-white">
               {formatPaise(analytics.morning_expense_paise)}
             </Text>
           </View>
@@ -163,7 +149,7 @@ export default function AnalyticsScreen() {
                 <Text className="text-xs text-neutral-400">Office → Home</Text>
               </View>
             </View>
-            <Text className="text-base font-bold text-neutral-900 dark:text-white">
+            <Text className="shrink text-base font-bold text-neutral-900 tabular-nums dark:text-white">
               {formatPaise(analytics.evening_expense_paise)}
             </Text>
           </View>
@@ -171,7 +157,7 @@ export default function AnalyticsScreen() {
 
         {/* Driver / Owner Distribution */}
         <View className="mb-5 rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
-          <View className="mb-3 flex-row items-center justify-between">
+          <View className="mb-3 flex-row flex-wrap items-center justify-between gap-2">
             <Text className="text-xs font-semibold tracking-wider text-neutral-500 uppercase">
               Driver Distribution (
               {monthLabel}
@@ -205,7 +191,7 @@ export default function AnalyticsScreen() {
 
                 return (
                   <View key={driver.owner_id}>
-                    <View className="mb-1 flex-row items-center justify-between">
+                    <View className="mb-1 flex-row flex-wrap items-center justify-between gap-2">
                       <Text className="text-xs font-bold text-neutral-800 dark:text-neutral-200">
                         {driver.owner_name}
                         {' '}
@@ -227,7 +213,7 @@ export default function AnalyticsScreen() {
                     <View className="h-2 w-full rounded-full bg-neutral-100 dark:bg-neutral-800">
                       <View
                         className="h-2 rounded-full bg-primary-600"
-                        style={{ width: `${Math.min(100, Math.max(5, percent))}%` }}
+                        style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
                       />
                     </View>
                   </View>
@@ -267,8 +253,7 @@ export default function AnalyticsScreen() {
           </View>
         </View>
 
-        <View className="h-20" />
-      </ScrollView>
-    </View>
+      </ScreenScroll>
+    </Screen>
   );
 }

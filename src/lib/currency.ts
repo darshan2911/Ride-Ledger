@@ -26,10 +26,25 @@ export function paiseToRupees(paise: number): number {
 }
 
 export function rupeesToPaise(rupees: number | string): number {
-  const num = typeof rupees === 'string' ? Number.parseFloat(rupees) : rupees;
-  if (Number.isNaN(num) || num < 0)
-    return 0;
-  return Math.round(num * 100);
+  return parseRupeesToPaise(String(rupees)) ?? 0;
+}
+
+export function parseRupeesToPaise(value: string): number | null {
+  const amount = value.trim();
+  if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(amount))
+    return null;
+
+  const [whole, fraction = ''] = amount.split('.');
+  const paise = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  return Number.isSafeInteger(paise) ? paise : null;
+}
+
+export function isLedgerDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000'))
+    return false;
+
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 export function getTodayDateString(): string {

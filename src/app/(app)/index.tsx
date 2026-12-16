@@ -12,14 +12,13 @@ import * as React from 'react';
 import {
   Image,
   RefreshControl,
-  ScrollView,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CommuteBadge } from '@/components/ui/commute-badge';
-import { FocusAwareStatusBar } from '@/components/ui/focus-aware-status-bar';
+import { Screen, ScreenHeader, ScreenScroll } from '@/components/ui/screen';
 import { StatCard } from '@/components/ui/stat-card';
 import { Text } from '@/components/ui/text';
 import { formatDateWithDay, formatPaise, getTodayDateString, getYesterdayDateString } from '@/lib/currency';
@@ -27,7 +26,8 @@ import { useDashboard, useSettings } from '@/lib/hooks/use-rideledger';
 
 export default function HomeDashboardScreen() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
+  const { width, fontScale } = useWindowDimensions();
+  const compactHeader = width / fontScale < 275;
   const { stats, refresh } = useDashboard();
   const { settings } = useSettings();
   const [refreshing, setRefreshing] = React.useState(false);
@@ -46,116 +46,55 @@ export default function HomeDashboardScreen() {
   const isTodayWorkingDay = settings.working_days.includes(todayIsoDay);
 
   return (
-    <View
-      style={{ paddingTop: insets.top }}
-      className="flex-1 bg-neutral-50 dark:bg-neutral-950"
-    >
-      <FocusAwareStatusBar />
+    <Screen underTabs>
 
-      {/* Top App Bar */}
-      <View className="flex-row items-center justify-between border-b border-neutral-200 bg-white px-5 py-4 dark:border-neutral-800 dark:bg-neutral-900">
-        <View className="flex-row items-center">
-          <Image
-            source={require('../../../assets/logo.png')}
-            className="mr-3 size-11 rounded-2xl"
-            resizeMode="cover"
-          />
-          <View>
-            <Text className="text-2xl font-black tracking-tight text-neutral-900 dark:text-white">
-              RideLedger
-            </Text>
-            <Text className="text-xs text-neutral-500">
-              Personal Commute & Carpool Tracker
-            </Text>
-          </View>
-        </View>
+      <ScreenHeader
+        title="RideLedger"
+        leading={!compactHeader && (
+          <Image source={require('../../../assets/logo.png')} className="size-10 rounded-xl" resizeMode="cover" />
+        )}
+        trailing={(
+          <TouchableOpacity
+            onPress={() => router.push('/owners')}
+            accessibilityRole="button"
+            accessibilityLabel="Drivers"
+            className="min-h-12 shrink-0 flex-row items-center justify-center rounded-xl bg-neutral-100 px-3 dark:bg-neutral-800"
+          >
+            <Users size={18} color="#ad4700" />
+            {!compactHeader && <Text className="ml-2 shrink text-sm font-semibold text-neutral-800 dark:text-neutral-200">Drivers</Text>}
+          </TouchableOpacity>
+        )}
+      />
 
-        <TouchableOpacity
-          onPress={() => router.push('/owners')}
-          className="flex-row items-center rounded-xl bg-neutral-100 px-3 py-1.5 dark:bg-neutral-800"
-        >
-          <Users size={15} color="#FF6C00" />
-          <Text className="ml-1.5 text-xs font-bold text-neutral-800 dark:text-neutral-200">
-            Owners
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      <ScrollView
-        className="flex-1 px-5 py-4"
-        showsVerticalScrollIndicator={false}
+      <ScreenScroll
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       >
-        {/* Missed Logging Alert Banner */}
-        {stats.unlogged_past_days_count > 0 && (
-          <View className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-800/60 dark:bg-amber-950/30">
-            <View className="flex-row items-start">
-              <AlertCircle size={20} color="#d97706" className="mt-0.5" />
-              <View className="ml-3 flex-1">
-                <Text className="text-sm font-bold text-amber-900 dark:text-amber-200">
-                  {stats.unlogged_past_days_count}
-                  {' '}
-                  Missed Commute
-                  {stats.unlogged_past_days_count > 1 ? 's' : ''}
-                  {' '}
-                  Detected
-                </Text>
-                <Text className="mt-0.5 text-xs text-amber-800/80 dark:text-amber-300/80">
-                  You haven’t recorded your commute for recent working days.
-                </Text>
-
-                <View className="mt-3 flex-row gap-2.5">
-                  <TouchableOpacity
-                    onPress={() => router.push('/bulk-log')}
-                    className="rounded-lg bg-amber-600 px-3 py-1.5 active:bg-amber-700"
-                  >
-                    <Text className="text-xs font-bold text-white">Bulk Log Now</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    onPress={() => router.push('/quick-log')}
-                    className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 dark:bg-neutral-900"
-                  >
-                    <Text className="text-xs font-bold text-amber-800 dark:text-amber-200">
-                      Single Day
-                    </Text>
-                  </TouchableOpacity>
-                </View>
+        <View className="mb-4 rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+          <View className={`gap-2 ${compactHeader ? 'items-start' : 'flex-row items-center justify-between'}`}>
+            <View className={`mr-2 flex-row items-center gap-2 ${compactHeader ? '' : 'flex-1'}`}>
+              <View className="shrink-0 rounded-lg bg-primary-50 p-1.5 dark:bg-primary-950/60">
+                <Car size={16} color="#FF6C00" />
               </View>
+              <Text className="shrink text-sm font-semibold text-neutral-700 dark:text-neutral-300">
+                Today’s commute
+              </Text>
             </View>
-          </View>
-        )}
-
-        {/* Today's Commute Status Card */}
-        <View className="mb-5 rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
-          <View className="flex-row items-center justify-between">
-            <View className="flex-row items-center">
-              <View className="rounded-xl bg-primary-50 p-2 dark:bg-primary-950/60">
-                <Car size={20} color="#FF6C00" />
-              </View>
-              <View className="ml-3">
-                <Text className="text-xs font-semibold tracking-wider text-neutral-400 uppercase">
-                  Today’s Commute
-                </Text>
-                <Text className="text-base font-bold text-neutral-900 dark:text-white">
-                  {formatDateWithDay(todayStr)}
-                </Text>
-              </View>
-            </View>
-
             <CommuteBadge
               type={stats.today_status === 'not_logged' && !isTodayWorkingDay ? 'week_off' : stats.today_status}
-              size="md"
+              size="sm"
             />
           </View>
+          <Text className="mt-2 text-lg font-bold text-neutral-900 dark:text-white">
+            {formatDateWithDay(todayStr)}
+          </Text>
 
           {stats.today_status === 'not_logged'
             ? (
                 <View className="mt-4 border-t border-neutral-100 pt-3 dark:border-neutral-800">
                   <Text className="text-xs text-neutral-500">
                     {isTodayWorkingDay
-                      ? 'You haven’t recorded today’s trip yet. Takes ~5 seconds!'
-                      : 'Today is your scheduled week off. Rest day — no commute required.'}
+                      ? 'Record your rides, own vehicle, or a day off.'
+                      : 'Today is outside your usual commute schedule.'}
                   </Text>
                   <TouchableOpacity
                     onPress={() => router.push('/quick-log')}
@@ -171,13 +110,13 @@ export default function HomeDashboardScreen() {
                         isTodayWorkingDay ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'
                       }`}
                     >
-                      {isTodayWorkingDay ? 'Log Today’s Commute' : '+ Log Commute Anyway'}
+                      {isTodayWorkingDay ? 'Log Today’s commute' : 'Log a commute'}
                     </Text>
                   </TouchableOpacity>
                 </View>
               )
             : (
-                <View className="mt-4 flex-row items-center justify-between border-t border-neutral-100 pt-3 dark:border-neutral-800">
+                <View className={`mt-4 gap-2 border-t border-neutral-100 pt-3 dark:border-neutral-800 ${compactHeader ? 'items-start' : 'flex-row items-center justify-between'}`}>
                   <View>
                     <Text className="text-xs text-neutral-400">Expense Today</Text>
                     <Text className="text-lg font-extrabold text-neutral-900 dark:text-white">
@@ -187,7 +126,8 @@ export default function HomeDashboardScreen() {
 
                   <TouchableOpacity
                     onPress={() => router.push(`/quick-log?date=${todayStr}`)}
-                    className="rounded-xl bg-neutral-100 px-3 py-1.5 dark:bg-neutral-800"
+                    accessibilityRole="button"
+                    className="min-h-12 justify-center rounded-xl bg-neutral-100 px-3 py-2 dark:bg-neutral-800"
                   >
                     <Text className="text-xs font-bold text-primary-600 dark:text-primary-400">
                       Edit Entry
@@ -197,13 +137,24 @@ export default function HomeDashboardScreen() {
               )}
         </View>
 
+        {(stats.owners.length > 0 || stats.total_outstanding_paise > 0) && (
+          <TouchableOpacity
+            onPress={() => router.push('/payments/record')}
+            accessibilityRole="button"
+            className="mb-5 min-h-11 flex-row items-center justify-center rounded-xl border border-neutral-200 bg-white px-4 dark:border-neutral-700 dark:bg-neutral-900"
+          >
+            <CreditCard size={18} color="#059669" />
+            <Text className="ml-2 shrink text-sm font-semibold text-neutral-800 dark:text-neutral-100">Record payment</Text>
+          </TouchableOpacity>
+        )}
+
         {/* Financial Overview Stat Grid */}
-        <View className="mb-5 flex-row gap-3">
+        <View className={`mb-4 gap-3 ${compactHeader ? 'flex-col' : 'flex-row'}`}>
           <View className="flex-1">
             <StatCard
-              title="Outstanding"
+              title="Due"
               value={formatPaise(stats.total_outstanding_paise)}
-              subtitle="Pending to carpool owners"
+              subtitle="All drivers"
               variant={stats.total_outstanding_paise > 0 ? 'warning' : 'success'}
               icon={<CreditCard size={18} color={stats.total_outstanding_paise > 0 ? '#f59e0b' : '#10b981'} />}
             />
@@ -211,7 +162,7 @@ export default function HomeDashboardScreen() {
 
           <View className="flex-1">
             <StatCard
-              title="This Month"
+              title="This month"
               value={formatPaise(stats.month_expense_paise)}
               subtitle={`${stats.month_carpool_days} carpool days`}
               variant="primary"
@@ -220,37 +171,51 @@ export default function HomeDashboardScreen() {
           </View>
         </View>
 
-        {/* Quick Action Buttons */}
-        <View className="mb-6 flex-row gap-3">
-          <TouchableOpacity
-            onPress={() => router.push('/quick-log')}
-            className="flex-1 flex-row items-center justify-center rounded-2xl bg-primary-600 py-3.5 shadow-sm active:bg-primary-700"
-          >
-            <Plus size={18} color="#ffffff" />
-            <Text className="ml-1.5 text-xs font-bold text-white">Log Commute</Text>
-          </TouchableOpacity>
+        {/* Missed Logging Alert Banner */}
+        {stats.unlogged_past_days_count > 0 && (
+          <View className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-800/60 dark:bg-amber-950/30">
+            <View className="flex-row items-start">
+              <AlertCircle size={20} color="#d97706" className="mt-0.5" />
+              <View className="mr-2 ml-3 flex-1">
+                <Text className="text-sm font-bold text-amber-900 dark:text-amber-200">
+                  {stats.unlogged_past_days_count}
+                  {' '}
+                  Missed Commute
+                  {stats.unlogged_past_days_count > 1 ? 's' : ''}
+                  {' '}
+                  Detected
+                </Text>
+                <Text className="mt-0.5 text-xs text-amber-800/80 dark:text-amber-300/80">
+                  You haven’t recorded your commute for recent working days.
+                </Text>
 
-          <TouchableOpacity
-            onPress={() => {
-              if (stats.owners.length === 0) {
-                router.push('/owners/edit');
-              }
-              else {
-                router.push('/payments/record');
-              }
-            }}
-            className="flex-1 flex-row items-center justify-center rounded-2xl bg-emerald-600 py-3.5 shadow-sm active:bg-emerald-700"
-          >
-            <CreditCard size={18} color="#ffffff" />
-            <Text className="ml-1.5 text-xs font-bold text-white">Record Payment</Text>
-          </TouchableOpacity>
-        </View>
+                <View className="mt-3 flex-row flex-wrap gap-2.5">
+                  <TouchableOpacity
+                    onPress={() => router.push('/bulk-log')}
+                    className="rounded-lg bg-amber-600 px-3 py-1.5 active:bg-amber-700"
+                  >
+                    <Text className="text-xs font-bold text-white">Review missed days</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => router.push('/(app)/calendar')}
+                    className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 dark:bg-neutral-900"
+                  >
+                    <Text className="text-xs font-bold text-amber-800 dark:text-amber-200">
+                      Pick a date
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </View>
+        )}
 
         {/* Outstanding Carpool Owners Section */}
         <View className="mb-6">
           <View className="mb-3 flex-row items-center justify-between">
             <Text className="text-xs font-semibold tracking-wider text-neutral-500 uppercase">
-              Carpool Owner Balances
+              Driver balances
             </Text>
             {stats.owners.length > 0 && (
               <TouchableOpacity onPress={() => router.push('/owners')}>
@@ -266,17 +231,18 @@ export default function HomeDashboardScreen() {
                   <Users size={24} color="#FF6C00" />
                 </View>
                 <Text className="mt-3 text-sm font-bold text-neutral-900 dark:text-white">
-                  No Carpool Owners Added
+                  Add your first driver
                 </Text>
                 <Text className="mt-1 max-w-[260px] text-center text-xs text-neutral-400">
                   Add your carpool drivers to calculate fares, split trips, and track balances.
                 </Text>
                 <TouchableOpacity
                   onPress={() => router.push('/owners/edit')}
-                  className="mt-4 flex-row items-center rounded-xl bg-primary-600 px-4 py-2.5 shadow-sm active:bg-primary-700"
+                  accessibilityRole="button"
+                  className="mt-4 min-h-12 flex-row items-center rounded-xl bg-primary-600 px-4 py-2.5 shadow-sm active:bg-primary-700"
                 >
                   <Plus size={16} color="#ffffff" />
-                  <Text className="ml-1.5 text-xs font-bold text-white">Add Carpool Owner</Text>
+                  <Text className="ml-1.5 text-xs font-bold text-white">Add a driver</Text>
                 </TouchableOpacity>
               </View>
             ) : (
@@ -284,15 +250,16 @@ export default function HomeDashboardScreen() {
                 <TouchableOpacity
                   key={owner.id}
                   onPress={() => router.push(`/owners/${owner.id}`)}
-                  className="flex-row items-center justify-between rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900"
+                  accessibilityRole="button"
+                  className={`gap-2 ${compactHeader ? 'flex-col' : 'flex-row items-center justify-between'} rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900`}
                 >
-                  <View className="flex-1 flex-row items-center">
+                  <View className="mr-2 flex-1 flex-row items-center">
                     <View className="size-10 items-center justify-center rounded-xl bg-primary-100 dark:bg-primary-950/60">
                       <Text className="text-base font-bold text-primary-700 dark:text-primary-100">
                         {owner.name.charAt(0)}
                       </Text>
                     </View>
-                    <View className="ml-3 flex-1">
+                    <View className="mr-2 ml-3 flex-1">
                       <Text className="text-sm font-bold text-neutral-900 dark:text-white">
                         {owner.name}
                       </Text>
@@ -304,7 +271,7 @@ export default function HomeDashboardScreen() {
                     </View>
                   </View>
 
-                  <View className="items-end pl-3">
+                  <View className={compactHeader ? 'items-start' : 'max-w-[42%] items-end'}>
                     <Text
                       className={`text-base font-black ${
                         owner.outstanding_balance_paise > 0
@@ -314,12 +281,12 @@ export default function HomeDashboardScreen() {
                     >
                       {formatPaise(owner.outstanding_balance_paise)}
                     </Text>
-                    <Text className="text-[10px] text-neutral-400">
+                    <Text className={`text-xs text-neutral-600 dark:text-neutral-400 ${compactHeader ? '' : 'text-right'}`}>
                       {owner.last_payment_date ? `Paid ${formatDateWithDay(owner.last_payment_date)}` : 'No payments yet'}
                     </Text>
                   </View>
 
-                  <ChevronRight size={16} color="#a1a1aa" className="ml-2" />
+                  {!compactHeader && <ChevronRight size={16} color="#a1a1aa" className="shrink-0" />}
                 </TouchableOpacity>
               ))
             )}
@@ -346,69 +313,40 @@ export default function HomeDashboardScreen() {
                 )
               : (
                   stats.recent_commutes.map((commute) => {
-                    const morning = commute.trips.find(t => t.trip_type === 'morning');
-                    const evening = commute.trips.find(t => t.trip_type === 'evening');
-
                     return (
                       <TouchableOpacity
                         key={commute.id}
                         onPress={() => router.push(`/quick-log?date=${commute.date}`)}
-                        className="flex-row items-center justify-between rounded-2xl border border-neutral-200 bg-white p-3.5 dark:border-neutral-800 dark:bg-neutral-900"
+                        accessibilityRole="button"
+                        className="gap-2 rounded-2xl border border-neutral-200 bg-white p-4 active:bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900 dark:active:bg-neutral-800"
                       >
-                        <View className="flex-1">
-                          <View className="flex-row items-center gap-1.5">
-                            <Text className="text-xs font-bold text-neutral-900 dark:text-white">
-                              {formatDateWithDay(commute.date)}
-                            </Text>
-                            {commute.date === todayStr && (
-                              <View className="rounded-sm bg-primary-100 px-1.5 py-0.5 dark:bg-primary-950/80">
-                                <Text className="text-[10px] font-bold text-primary-700 dark:text-primary-300">Today</Text>
-                              </View>
-                            )}
-                            {commute.date === yesterdayStr && (
-                              <View className="rounded-sm bg-neutral-100 px-1.5 py-0.5 dark:bg-neutral-800">
-                                <Text className="text-[10px] font-bold text-neutral-600 dark:text-neutral-400">Yesterday</Text>
-                              </View>
-                            )}
-                            <CommuteBadge type={commute.commute_type} size="sm" />
-                          </View>
-
-                          {commute.commute_type === 'carpool' && (
-                            <View className="mt-1 flex-row items-center gap-2">
-                              {morning && (
-                                <Text className="text-[11px] text-neutral-500">
-                                  ☀️
-                                  {' '}
-                                  {morning.owner_name}
-                                  {' '}
-                                  (
-                                  {formatPaise(morning.fare_paise)}
-                                  )
-                                </Text>
-                              )}
-                              {evening && (
-                                <Text className="text-[11px] text-neutral-500">
-                                  🌙
-                                  {' '}
-                                  {evening.owner_name}
-                                  {' '}
-                                  (
-                                  {formatPaise(evening.fare_paise)}
-                                  )
-                                </Text>
-                              )}
-                            </View>
-                          )}
-                        </View>
-
-                        <View className="items-end pl-2">
-                          <Text className="text-sm font-bold text-neutral-900 dark:text-white">
+                        <View className={`gap-2 ${compactHeader ? 'flex-col' : 'flex-row items-start justify-between'}`}>
+                          <Text className="mr-2 shrink text-sm font-bold text-neutral-900 dark:text-white">
+                            {formatDateWithDay(commute.date)}
+                          </Text>
+                          <Text className="shrink-0 text-sm font-bold text-neutral-900 tabular-nums dark:text-white">
                             {formatPaise(commute.total_fare_paise)}
                           </Text>
-                          {commute.commute_type === 'carpool' && (
-                            <CommuteBadge type={commute.payment_status} size="sm" />
-                          )}
                         </View>
+                        <View className="flex-row flex-wrap items-center gap-2">
+                          {commute.date === todayStr && <Text className="text-xs font-semibold text-primary-700 dark:text-primary-300">Today</Text>}
+                          {commute.date === yesterdayStr && <Text className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">Yesterday</Text>}
+                          <CommuteBadge type={commute.commute_type} size="sm" />
+                          {commute.commute_type === 'carpool' && <CommuteBadge type={commute.payment_status} size="sm" />}
+                        </View>
+                        {commute.trips.map(trip => (
+                          <View key={trip.id} className="flex-row flex-wrap items-start justify-between gap-x-2 gap-y-0.5">
+                            <Text className="mr-2 shrink text-xs text-neutral-600 dark:text-neutral-300">
+                              {trip.trip_type === 'morning' ? 'Morning' : 'Evening'}
+                              {' '}
+                              ·
+                              {trip.owner_name ?? 'Unassigned'}
+                            </Text>
+                            <Text className="shrink-0 text-xs text-neutral-700 tabular-nums dark:text-neutral-300">
+                              {formatPaise(trip.fare_paise)}
+                            </Text>
+                          </View>
+                        ))}
                       </TouchableOpacity>
                     );
                   })
@@ -416,8 +354,7 @@ export default function HomeDashboardScreen() {
           </View>
         </View>
 
-        <View className="h-16" />
-      </ScrollView>
-    </View>
+      </ScreenScroll>
+    </Screen>
   );
 }
